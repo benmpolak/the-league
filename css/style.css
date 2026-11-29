@@ -355,8 +355,12 @@ tr[data-drag], .qrow[draggable] { cursor: grab; }
      records mid-word (Wilko, panel review 29 Nov 2026). Its children are
      now the width of the visible box (the viewport less the card's 50px
      and the cell's padding) and stay pinned to its left edge, so the
-     panel reads in full wherever the table is scrolled. */
-  .bd-tr > td > * { width: calc(100vw - 66px); max-width: calc(100vw - 66px); min-width: 0; position: sticky; left: 8px; box-sizing: border-box; }
+     panel reads in full wherever the table is scrolled. The league table's
+     panel only (rows bd-<id>): the Draft board and Season Ledger share the
+     .bd-tr class and keep their own layout. Names stay whole; the stat
+     line gives way instead (Fable check, 29 Nov 2026). */
+  tr.bd-tr[id^="bd-"] > td > * { width: calc(100vw - 66px); max-width: calc(100vw - 66px); min-width: 0; position: sticky; left: 8px; box-sizing: border-box; }
+  tr.bd-tr[id^="bd-"] .squad-row > span:not([class]):not([style]) { flex: none; overflow: visible; }
 }
 .squad-row .sp-pts { margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; }
 
@@ -931,6 +935,10 @@ input.auto-rank { -moz-appearance: textfield; appearance: textfield; }
 .business-who { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 12.5px; }
 .business-who b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .business-who .tag { margin-left: 2px; flex: none; font-size: 8.5px; }
+/* "with <club>" on a trade sits on its own line under the club that did the
+   deal, which keeps its name (Fable check, 29 Nov 2026: squeezed to "Cha…");
+   every other row is untouched */
+.business-with { font-size: 11px; margin: 1px 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .business-flow {
   display: grid; grid-template-columns: 42px minmax(0, 1fr);
   align-items: baseline; column-gap: 6px; row-gap: 3px;

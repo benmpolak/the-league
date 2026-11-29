@@ -36,12 +36,32 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const home = await page.evaluate(() => ({ view: state.view, moreLit: !!document.querySelector('.nav-more.active') }));
       chk(`${label}: More is not lit on Home`, home.view === 'dash' && !home.moreLit, JSON.stringify(home));
 
+      // a two-club trade on the Wire: "with <club>" on its own line, the
+      // club that did the deal keeps its whole name
+      const trade = await page.evaluate(async () => {
+        const tr = state.transfers.find(t => t.trade);
+        if (!tr) return { skipped: true };
+        const other = state.managers.find(m => m.id !== tr.managerId && /Champagne/.test(m.team))?.id ?? state.managers.find(m => m.id !== tr.managerId).id;
+        tr.trade = 'tSmoke';
+        state.trades = [...(state.trades || []), { id: 'tSmoke', from: tr.managerId, to: other, status: 'done', give: [], get: [] }];
+        render();
+        await new Promise(r => setTimeout(r, 400));
+        const w = document.querySelector('.business-card .business-with');
+        const row = w && w.closest('.business-row');
+        const b = row && row.querySelector('.business-who b');
+        return { withText: w && w.textContent, whole: b ? b.scrollWidth <= b.clientWidth + 1 : false, own: w ? w.parentElement.classList.contains('business-main') : false };
+      });
+      chk(`${label}: a trade on the Wire says who with, and keeps the dealing club's name`, trade.skipped || (/^with /.test(trade.withText || '') && trade.whole && trade.own), JSON.stringify(trade));
+
       const errs = await page.evaluate(() => [
         serverErrorText({ code: 'functions/internal', message: 'internal' }),
         serverErrorText({ code: 'functions/unavailable', message: 'unavailable' }),
         serverErrorText({ code: 'functions/failed-precondition', message: 'Lineup is locked for this gameweek' }),
         serverErrorText({}),
+        serverErrorText({ code: 'functions/aborted', message: 'the box moved — try again' }),
+        serverErrorText({ code: 'functions/resource-exhausted', message: 'one post every five seconds — let it land' }),
       ]);
+      chk(`${label}: refusals sent as aborted or resource-exhausted keep their words`, errs[4] === 'the box moved — try again' && errs[5] === 'one post every five seconds — let it land', JSON.stringify(errs));
       chk(`${label}: a bare server fault reads as words`, /didn.t answer/.test(errs[0]) && /didn.t answer/.test(errs[1]), JSON.stringify(errs));
       chk(`${label}: the league's own refusal passes through untouched`, errs[2] === 'Lineup is locked for this gameweek' && /did not save/.test(errs[3]), JSON.stringify(errs));
 
@@ -91,9 +111,19 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
           await new Promise(r => setTimeout(r, 500));
           const td = document.querySelector('.bd-tr:not([style*="none"]) td');
           const wrap = td.closest('div[style*="overflow"]').getBoundingClientRect();
-          return [...td.children].map(k => { const r = k.getBoundingClientRect(); return Math.round(r.right - wrap.right); });
+          const over = [...td.children].map(k => { const r = k.getBoundingClientRect(); return Math.round(r.right - wrap.right); });
+          const cut = [...td.querySelectorAll('.squad-row > span:not([class]):not([style])')].filter(s => s.scrollWidth > s.clientWidth + 1).map(s => s.textContent);
+          // the Draft board and Season Ledger share .bd-tr and must keep their own layout
+          const t = document.createElement('table');
+          t.innerHTML = '<tr class="bd-tr" id="db-x"><td><div>x</div></td></tr><tr class="bd-tr" id="sq-x"><td><div>x</div></td></tr>';
+          document.body.appendChild(t);
+          const others = [...t.querySelectorAll('td > div')].map(d => getComputedStyle(d).position);
+          t.remove();
+          return { over, cut, others };
         });
-        chk('phone: the table\'s club panel fits the screen', panel.length > 0 && panel.every(d => d <= 1), JSON.stringify(panel));
+        chk('phone: the table\'s club panel fits the screen', panel.over.length > 0 && panel.over.every(d => d <= 1), JSON.stringify(panel));
+        chk('phone: player names in the club panel stay whole', panel.cut.length === 0, JSON.stringify(panel.cut));
+        chk('phone: the Draft board and Season Ledger panels are left alone', panel.others.every(p => p === 'static'), JSON.stringify(panel.others));
       }
 
       chk(`${label}: no page errors`, errors.length === 0, errors.join(' | '));

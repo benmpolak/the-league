@@ -276,13 +276,15 @@ const _serialActions = new Set(['claimSet', 'lineupSave', 'benchOrder', 'autolis
 const _actTails = new Map();
 // A fault on the league's side used to reach the screen as the bare word
 // "internal" (Wilko, 21 Oct 2026, dropping Dalot; panel review 29 Nov). The
-// league's own refusals are sentences and pass through untouched; only the
-// SDK's bare fault codes become words a manager can act on.
-const SERVER_FAULTS = /(^|\/)(internal|unavailable|deadline-exceeded|unknown|resource-exhausted|cancelled|aborted)$/i;
+// league's own refusals are sentences and pass through untouched; only a
+// message that IS a bare fault code becomes words a manager can act on. The
+// code alone proves nothing: the server sends real sentences as "aborted"
+// ("the box moved — try again") and "resource-exhausted" ("one post every
+// five seconds"), so the message decides (Fable check, 29 Nov 2026).
+const SERVER_FAULTS = /^(functions\/)?(internal|unavailable|deadline-exceeded|unknown|resource-exhausted|cancelled|aborted)$/i;
 function serverErrorText(e) {
   const msg = String(e?.message || '').trim();
-  const code = String(e?.code || '');
-  if (SERVER_FAULTS.test(code) || SERVER_FAULTS.test(msg)) {
+  if (SERVER_FAULTS.test(msg)) {
     return 'The league didn’t answer, so nothing changed. Try again in a minute.';
   }
   return msg || 'That change did not save — try again.';
@@ -11134,12 +11136,12 @@ function latestBusinessCard(compact = false) {
     if (g.kind !== 'trade' || g.trade === true) return '';
     const tr = toArr(state.trades).find(x => String(x.id) === String(g.trade));
     const other = tr ? (tr.from === g.managerId ? tr.to : tr.from) : null;
-    return other != null && other !== g.managerId ? ` <span class="muted business-with">with ${esc(teamName(other))}</span>` : '';
+    return other != null && other !== g.managerId ? `<div class="muted business-with">with ${esc(teamName(other))}</div>` : '';
   };
   const rowHtml = g => `<div class="business-row">
     <span class="business-mark business-${g.kind}" aria-hidden="true">${marks[g.kind]}</span>
     <div class="business-main">
-      <div class="business-who">${kitSvg(g.managerId, 17)} <b>${esc(teamName(g.managerId))}</b> <span class="tag">${labels[g.kind]}</span>${tradeWith(g)}</div>
+      <div class="business-who">${kitSvg(g.managerId, 17)} <b>${esc(teamName(g.managerId))}</b> <span class="tag">${labels[g.kind]}</span></div>${tradeWith(g)}
       <div class="business-flow">
         <span class="business-label business-label-in">&#8593; IN</span> <span class="business-players business-players-in">${playerList(g.ins)}</span>
         ${g.outs.length ? `<span class="business-label business-label-out">&#8595; OUT</span> <span class="business-players business-players-out">${playerList(g.outs)}</span>` : ''}
