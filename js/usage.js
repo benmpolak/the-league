@@ -81,8 +81,11 @@
     return (viewOf(view) + ':' + what).slice(0, 48);
   }
 
-  function bump(map, key, by, max) {
-    if (!(key in map) && Object.keys(map).length >= max) key = 'other';
+  // past the cap, new keys pool in one overflow key, which must itself fit
+  // the database rule: "other" for pages, "other:other" for taps (Fable
+  // check, 29 Nov 2026: a bare "other" tap key was refused, ending the day)
+  function bump(map, key, by, max, overflow = 'other') {
+    if (!(key in map) && Object.keys(map).length >= max) key = overflow;
     map[key] = (map[key] || 0) + by;
   }
 
@@ -219,7 +222,7 @@
       const r = ensure(lastInput);
       if (!r) return;
       const key = tapKey(viewOf(location.hash), e.target);
-      if (key) { bump(r.k, key, 1, MAX_TAPS); dirty = true; }
+      if (key) { bump(r.k, key, 1, MAX_TAPS, 'other:other'); dirty = true; }
     } catch { /* never let the counter throw */ }
   }
 

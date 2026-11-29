@@ -82,6 +82,10 @@ check('caps: a full map sends new keys to "other"', () => {
   const m = {};
   for (let i = 0; i < 5; i++) U.bump(m, 'k' + i, 1, 3);
   assert.deepStrictEqual(m, { k0: 1, k1: 1, k2: 1, other: 2 });
+  // taps pool in a key the rule accepts, so a busy day never stops the count
+  const k = {};
+  for (let i = 0; i < 5; i++) U.bump(k, 'transfers:k' + 'abcde'[i], 1, 3, 'other:other');
+  assert.ok(k['other:other'] === 2 && Object.keys(k).every(ruleOk), JSON.stringify(k));
 });
 
 check('form factor reads phone/desktop and installed app, and survives a bad window', () => {
