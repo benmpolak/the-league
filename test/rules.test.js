@@ -63,6 +63,35 @@ const T = require('./testenv.js');
   chk('B cannot write waiverRuns', [401, 403].includes((await T.rest('PUT', `v2/leagues/${LG}/server/waiverRuns/r2`, { token: tokB, body: { status: 'done' } })).status));
   chk('B cannot delete the league', [401, 403].includes((await T.rest('DELETE', `v2/leagues/${LG}`, { token: tokB })).status));
 
+  /* ---- the usage counter (Ben, 29 Nov 2026): the one direct client write.
+     A manager may write only their own day-and-device tally, in the one
+     shape js/usage.js sends; nobody, not even the Chairman, can read it. ---- */
+  const U = uid => `v2/leagues/${LG}/usage/${uid}`;
+  const rec = (m, extra = {}) => ({ m, t: Date.now(), f: 'phone-app', v: { dash: 40, transfers: 95 }, o: { dash: 2, transfers: 1 }, k: { 'transfers:claim': 2, 'dash:player-card': 1 }, ...extra });
+  const ok200 = r => r.status === 200;
+  const no = r => [401, 403].includes(r.status);
+  chk('B writes own usage tally', ok200(await T.rest('PUT', `${U(members[2].uid)}/2026-11-29/abc123def4`, { token: tokB, body: rec(2) })));
+  chk('B overwrites own usage tally later the same day', ok200(await T.rest('PUT', `${U(members[2].uid)}/2026-11-29/abc123def4`, { token: tokB, body: rec(2, { v: { dash: 80 } }) })));
+  chk('B writes a second device the same day', ok200(await T.rest('PUT', `${U(members[2].uid)}/2026-11-29/zz99yy88xx`, { token: tokB, body: rec(2, { f: 'desktop' }) })));
+  chk('B cannot claim to be another manager in the tally', no(await T.rest('PUT', `${U(members[2].uid)}/2026-11-29/abc123def4`, { token: tokB, body: rec(1) })));
+  chk('A cannot write B usage', no(await T.rest('PUT', `${U(members[2].uid)}/2026-11-29/abc123def4`, { token: tokA, body: rec(2) })));
+  chk('anon cannot write usage', no(await T.rest('PUT', `${U(members[2].uid)}/2026-11-29/abc123def4`, { body: rec(2) })));
+  const stranger = await T.initAdmin().auth().createUser({});
+  const tokS = await T.idTokenFor(stranger.uid);
+  chk('a signed-in stranger with no membership cannot write usage', no(await T.rest('PUT', `${U(stranger.uid)}/2026-11-29/abc123def4`, { token: tokS, body: rec(3) })));
+  chk('usage day key must be a date', no(await T.rest('PUT', `${U(members[2].uid)}/tuesday/abc123def4`, { token: tokB, body: rec(2) })));
+  chk('usage device key must be short lowercase', no(await T.rest('PUT', `${U(members[2].uid)}/2026-11-29/x`, { token: tokB, body: rec(2) })));
+  chk('usage refuses extra fields', no(await T.rest('PUT', `${U(members[2].uid)}/2026-11-29/abc123def4`, { token: tokB, body: rec(2, { note: 'hello' }) })));
+  chk('usage refuses a tap key with a name in it', no(await T.rest('PUT', `${U(members[2].uid)}/2026-11-29/abc123def4`, { token: tokB, body: rec(2, { k: { 'transfers:Vuskovic 2': 1 } }) })));
+  chk('usage refuses negative seconds', no(await T.rest('PUT', `${U(members[2].uid)}/2026-11-29/abc123def4`, { token: tokB, body: rec(2, { v: { dash: -5 } }) })));
+  chk('usage refuses a record without its manager', no(await T.rest('PUT', `${U(members[2].uid)}/2026-11-29/abc123def4`, { token: tokB, body: { t: Date.now(), f: 'phone' } })));
+  chk('B cannot write usage anywhere above its own device record', no(await T.rest('PUT', U(members[2].uid), { token: tokB, body: { '2026-11-29': { abc123def4: rec(2) } } })));
+  for (const [label, token] of [['anon', null], ['commissioner', tokA], ['owner of the tally', tokB]]) {
+    chk(`${label} cannot read usage`, no(await T.rest('GET', `${U(members[2].uid)}/2026-11-29/abc123def4`, { token })));
+    chk(`${label} cannot list usage`, no(await T.rest('GET', `v2/leagues/${LG}/usage`, { token })));
+  }
+  chk('usage opens no other write: B still cannot write public', no(await T.rest('PUT', `v2/leagues/${LG}/public/usage`, { token: tokB, body: rec(2) })));
+
   /* ---- admin path still works (functions/backups) ---- */
   chk('admin (owner) write works', (await T.rest('PUT', `v2/leagues/${LG}/server/waiverRuns/r2`, { owner: true, body: { status: 'done' } })).status === 200);
 

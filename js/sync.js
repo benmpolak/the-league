@@ -1,10 +1,12 @@
 // Realtime layer — Firebase RTDB reads + Auth + server-side mutations.
 // Clients can no longer write the database directly: every consequential
 // change goes through the `mutate` Cloud Function (see functions/index.js),
-// which derives the actor from the verified sign-in token. This module owns
+// which derives the actor from the verified sign-in token. The one exception
+// is js/usage.js's write-only tally under usage/, which nothing in the game
+// reads (Ben, 29 Nov 2026). This module owns
 // the Firebase SDK; app.js talks to window.WCSync only.
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import { getDatabase, ref, onValue, connectDatabaseEmulator } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js';
+import { getDatabase, ref, onValue, set, connectDatabaseEmulator } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js';
 import {
   getAuth, connectAuthEmulator, onAuthStateChanged, signOut,
   isSignInWithEmailLink, signInWithEmailLink,
@@ -88,6 +90,15 @@ window.WCSync = {
   // rate-limited server-side; app.js calls it at most once per staleness
   // episode, never in a loop. Display-only — it can never touch a score.
   liveRefresh: () => httpsCallable(functions, 'liveRefresh')({}).then(r => r.data),
+
+  // the usage counter's one direct write (js/usage.js, Ben 29 Nov 2026): a
+  // signed-in manager's own tally for the day on this device. Write-only —
+  // the rules let nobody read usage/ — and nothing in the game depends on it.
+  usage: (day, dev, rec) => {
+    const u = auth.currentUser;
+    if (!u) return Promise.resolve(false);
+    return set(ref(db, `${base}/usage/${u.uid}/${day}/${dev}`), rec).then(() => true);
+  },
 
   auth: {
     user: () => auth.currentUser,
