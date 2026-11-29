@@ -274,6 +274,19 @@ const isCommissioner = () => netOn() ? membership?.role === 'commissioner' : who
 const _actPending = new Set();
 const _serialActions = new Set(['claimSet', 'lineupSave', 'benchOrder', 'autolistSet', 'watchlistSet']);
 const _actTails = new Map();
+// A fault on the league's side used to reach the screen as the bare word
+// "internal" (Wilko, 21 Oct 2026, dropping Dalot; panel review 29 Nov). The
+// league's own refusals are sentences and pass through untouched; only the
+// SDK's bare fault codes become words a manager can act on.
+const SERVER_FAULTS = /(^|\/)(internal|unavailable|deadline-exceeded|unknown|resource-exhausted|cancelled|aborted)$/i;
+function serverErrorText(e) {
+  const msg = String(e?.message || '').trim();
+  const code = String(e?.code || '');
+  if (SERVER_FAULTS.test(code) || SERVER_FAULTS.test(msg)) {
+    return 'The league didn’t answer, so nothing changed. Try again in a minute.';
+  }
+  return msg || 'That change did not save — try again.';
+}
 function serverAct(action, data = {}) {
   const refuse = msg => {
     toast(msg);
@@ -287,7 +300,7 @@ function serverAct(action, data = {}) {
   // thirteen claims and a reorder, not one request left the machine).
   if (navigator.onLine === false) return refuse('You’re offline — nothing will save until you reconnect.');
   const dispatch = () => window.WCSync.call(action, data)
-    .catch(e => { toast(e.message || 'That change did not save — try again.'); throw e; });
+    .catch(e => { toast(serverErrorText(e)); throw e; });
   if (_serialActions.has(action)) {
     const previous = _actTails.get(action) || Promise.resolve();
     const current = previous.catch(() => {}).then(dispatch);
@@ -959,7 +972,14 @@ const photoImg = p => `<img class="headshot" loading="lazy" data-pcard="${p.id}"
 document.addEventListener('error', e => {
   const img = e.target;
   if (!img || img.tagName !== 'IMG' || !(img.classList.contains('headshot') || img.classList.contains('pcard-photo'))) return;
-  if (!img.dataset.fbk && img.dataset.code) {
+  // the day the probe above flips to premierleague26, a man not yet shot for
+  // it must keep this season's photo, not drop to the legacy library's
+  // years-old one (Ben, photo mop-up 29 Nov 2026: 630 of 675 have a 25
+  // photo; the 35 with none anywhere are academy and promoted-club squad men)
+  if (!img.dataset.fbk && img.dataset.code && PHOTO_LIB !== 'premierleague25') {
+    img.dataset.fbk = '0';
+    img.src = `https://resources.premierleague.com/premierleague25/photos/players/110x140/${img.dataset.code}.png`;
+  } else if ((!img.dataset.fbk || img.dataset.fbk === '0') && img.dataset.code) {
     img.dataset.fbk = '1';
     img.src = PHOTO_OLD(img.dataset.code);
   } else if (img.dataset.fbk !== '2') {
@@ -5966,7 +5986,9 @@ function renderNav() {
   const more = available.filter(([id]) => !primaryIds.includes(id));
   const button = ([id, label, short]) =>
     `<button type="button" data-view="${id}" class="${state.view === id ? 'active' : ''}"${state.view === id ? ' aria-current="page"' : ''}>${NAV_ICONS[id] || ''}<span class="nav-lbl-full">${label}</span><span class="nav-lbl-short">${short || label}</span>${dots[id] ? `<span class="nav-dot" title="Needs your attention" aria-label="${dots[id]} item${dots[id] === 1 ? '' : 's'} need attention">${dots[id]}</span>` : ''}</button>`;
-  const moreActive = more.some(([id]) => id === state.view);
+  // Home has its own button up top; lighting More on Home read as "you are
+  // somewhere in More" (Toby, Lee, panel review 29 Nov 2026)
+  const moreActive = more.some(([id]) => id === state.view && id !== 'dash');
   const moreDots = more.reduce((n, [id]) => n + (dots[id] || 0), 0);
   nav.innerHTML = `${primary.map(button).join('')}
     <details class="nav-more${moreActive ? ' active' : ''}">
@@ -9542,6 +9564,12 @@ function viewTransfers() {
     const bLines = basketCheck(mid);
     const bDead = bLines.find(l => l.why);
     const signableNow = PLAYERS.filter(p => !ownedNow.has(p.id) && !arrivalLocked(p) && !onWaivers(p)).length;
+    // the panel review (Toby, Marc, Wilko, Lee, 29 Nov 2026): with the Trough
+    // shut the search box read "0 players sniffing about" over a full list,
+    // and the help said "tap Sign" while every button said Claim. When nobody
+    // can be signed, count the men waiting on waivers and say Claim.
+    const waitingNow = signableNow ? 0 : PLAYERS.filter(p => !ownedNow.has(p.id) && !arrivalLocked(p) && onWaivers(p)).length;
+    const verbNow = signableNow ? 'Sign' : 'Claim';
     const basketHint = BASKET_ON && !bLines.length && signableNow && ctl !== 'closed'
       ? `<div class="basket-hint">&#129530; <span><b>Signing more than one?</b> Tap <b>Sign</b> as usual and choose <b>Basket it</b> at the end. Everyone after that goes in the basket, and you sign the lot in one go.</span></div>` : '';
     const basketBar = !bLines.length ? ''
@@ -9574,7 +9602,7 @@ function viewTransfers() {
     })();
     return `${head}${myPitchCard}${wdSign}<div class="card">
       <h2>Waivers &amp; The Trough ${status}</h2>
-      <p class="muted" style="font-size:12px;margin-bottom:10px">Tap your <b>player out</b> on the pitch above then <b>Sign</b> — or just tap <b>Sign</b> on the man you want and pick who makes way. Instant if free, a waiver request if he&rsquo;s on waivers.</p>
+      <p class="muted" style="font-size:12px;margin-bottom:10px">Tap your <b>player out</b> on the pitch above then <b>${verbNow}</b> — or just tap <b>${verbNow}</b> on the man you want and pick who makes way. ${signableNow ? 'Instant if free, a waiver request if he&rsquo;s on waivers.' : 'Everyone is on waivers until the run, so it&rsquo;s a waiver request.'}</p>
       ${basketHint}${basketCard}
       ${(() => {
         // the waiver list lives on its own tab now (Ian, 25 Aug: 30 requests
@@ -9584,7 +9612,7 @@ function viewTransfers() {
         const n = claims.length;
         return `<div class="lrow" style="font-size:12.5px;margin-bottom:10px;display:flex;align-items:center;gap:8px">
           ${n ? `<b>${n} waiver request${n === 1 ? '' : 's'} on your list</b> <span class="muted">&middot; processed ${esc(fmtWhen(nextRun))}</span>`
-            : `<span class="muted">No waiver requests on your list — Sign a player who's <b>on waivers</b> and he joins it.</span>`}
+            : `<span class="muted">No waiver requests on your list — Claim a player who's <b>on waivers</b> and he joins it.</span>`}
           <button class="btn ghost small" data-trtab="claims" style="margin-left:auto;flex-shrink:0">Waiver list${n ? ` (${n})` : ''}</button>
         </div>`;
       })()}
@@ -9593,7 +9621,7 @@ function viewTransfers() {
         <option value="">Player out — pick here or tap him on the pitch…</option>
         ${squadAt(mid, transferGw()).sort((a, b) => POS_ORDER[a.pos] - POS_ORDER[b.pos] || rating(b) - rating(a)).map(pp => `<option value="${pp.id}" ${transfersView.out === pp.id ? 'selected' : ''}>${pp.pos} — ${esc(pp.name)} (${esc(pp.club)})</option>`).join('')}
       </select>
-      <input type="text" id="trSearch" value="${esc(transfersView.q || '')}" placeholder="Search the Trough — ${signableNow} players sniffing about…" style="width:100%;max-width:420px;margin-bottom:8px;display:block">
+      <input type="text" id="trSearch" value="${esc(transfersView.q || '')}" placeholder="Search the Trough — ${signableNow ? `${signableNow} players sniffing about` : `${waitingNow} players waiting on waivers`}…" style="width:100%;max-width:420px;margin-bottom:8px;display:block">
       <div id="trResults" class="pick-log"></div>`}
       ${netOn() && isCommissioner() ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
         <button class="btn small" id="runWaivers" ${state.mock?.phase === 'live' ? 'disabled title="A Chamber match is live — waivers wait for full time"' : ''}>Process waivers now</button>
@@ -10198,6 +10226,11 @@ function bindTransfers() {
       // else Dorgu for Okafor" is a legitimate fallback ladder (Marc, UAT
       // night); the run voids whatever's already settled
       const claimPairs = new Set(myClaims(mid).map(c => `${c.in}:${c.out}`));
+      // a man already on your list said "Claim" as if he weren't (Toby,
+      // Wilko, panel review 29 Nov 2026): his button now reads his place on
+      // the list. Same button, same tap — a second line for him still works.
+      const claimRank = new Map();
+      myClaims(mid).forEach((c, k) => { if (!claimRank.has(c.in)) claimRank.set(c.in, k + 1); });
       const basketIns = new Set(toArr(transfersView.basket).map(l => l.in));
       const ownedBy = {};
       for (const mm of state.managers) for (const sp of squadAt(mm.id, transferGw())) ownedBy[sp.id] = mm.id;
@@ -10234,7 +10267,7 @@ function bindTransfers() {
       const total = pool.length;
       const shown = pool.slice(0, transfersView.limit);
       const hint = outP ? `<div class="muted" style="font-size:11.5px;padding:2px 0 6px">Making room for ${esc(outP.name)} (${outP.pos}) to leave:</div>`
-        : '<div class="muted" style="font-size:11.5px;padding:2px 0 6px">Browsing the Trough — tap Sign on the man you want and the Committee will ask who makes way. Tap a column to sort.</div>';
+        : `<div class="muted" style="font-size:11.5px;padding:2px 0 6px">Browsing the Trough — tap ${shown.some(p => !ownedBy[p.id] && !arrivalLocked(p) && !onWaivers(p)) ? 'Sign' : 'Claim'} on the man you want and the Committee will ask who makes way. Tap a column to sort.</div>`;
       const table = `
       <div style="overflow-x:auto">
       <table class="pool-table">
@@ -10263,7 +10296,7 @@ function bindTransfers() {
             : BASKET_ON && !waiv && !locked && basketIns.size ? (basketIns.has(p.id)
                 ? `<button class="btn ghost small bk-btn" data-trbasket="${p.id}" ${transfersView.basketBusy ? 'disabled' : ''} title="In your basket — tap to take him out" aria-label="${esc(p.name)} is in your basket. Take him out.">&#10003; In basket</button>`
                 : `<button class="btn small bk-btn" data-trbasket="${p.id}" ${transfersView.basketBusy ? 'disabled' : ''} title="Add to your basket — sign the lot in one go" aria-label="Add ${esc(p.name)} to your basket">+ Basket</button>`)
-            : `<button class="btn small ${waiv || locked ? 'ghost' : ''} ${ok || needOut ? '' : 'dim'}" data-trin="${p.id}" data-waiv="${waiv ? 1 : 0}" ${needOut ? 'data-needout="1"' : ''} ${ok || needOut ? '' : `data-why="${esc(why)}" title="${esc(why)}"`}>${locked ? '&#128274;' : waiv ? 'Claim' : 'Sign'}</button>`;
+            : `<button class="btn small ${waiv || locked ? 'ghost' : ''} ${ok || needOut ? '' : 'dim'}" data-trin="${p.id}" data-waiv="${waiv ? 1 : 0}" ${needOut ? 'data-needout="1"' : ''} ${ok || needOut ? '' : `data-why="${esc(why)}" title="${esc(why)}"`}>${locked ? '&#128274;' : waiv ? (claimRank.has(p.id) ? `Claimed #${claimRank.get(p.id)}` : 'Claim') : 'Sign'}</button>`;
           return `<tr class="${statusClass(p)}">
             <td class="pcol"><div class="pcell">${photoImg(p)}<div><button type="button" class="pname plink player-name-btn" data-pcard="${p.id}" title="Open ${esc(playerDisplayName(p))}'s stats">${natFlag(p)} <span class="pn-txt">${esc(playerDisplayName(p))}</span></button>${provChip(p)}<div class="pclub">${flagImg(p.team)} ${esc(p.club)} · <span class="pos-badge pos-${p.pos}">${p.pos}</span> <span class="pfx">· ${nextFxHtml(p.team, landingGwN)}</span>${ownerMid ? ` · <b style="color:var(--text)">${esc(teamName(ownerMid))}</b>${onBlock(p.id) ? ' · <span style="color:var(--accent)">&#128276; transfer-listed</span>' : ''}` : locked ? ' · <span class="muted">&#128274; new arrival</span>' : waiv ? ` · <span style="color:var(--accent)">on waivers${clearsTxt ? ` · ${esc(clearsTxt)}` : ''}</span>` : ' · <span class="muted">free</span>'}</div></div></div></td>
             <td>${statusChip(p)}</td>
@@ -11095,10 +11128,18 @@ function latestBusinessCard(compact = false) {
   const sinceRun = publishedRun ? rest.filter(g => (+g.t || 0) > publishedRun + 1000) : [];
   const older = rest.filter(g => !sinceRun.includes(g));
   const visible = [...sinceRun, ...waiverResults, ...older.slice(0, Math.max(0, 6 - waiverResults.length - sinceRun.length))];
+  // a trade row named one club and left you to guess the other (all four
+  // of the panel review, 29 Nov 2026); History already says who with
+  const tradeWith = g => {
+    if (g.kind !== 'trade' || g.trade === true) return '';
+    const tr = toArr(state.trades).find(x => String(x.id) === String(g.trade));
+    const other = tr ? (tr.from === g.managerId ? tr.to : tr.from) : null;
+    return other != null && other !== g.managerId ? ` <span class="muted business-with">with ${esc(teamName(other))}</span>` : '';
+  };
   const rowHtml = g => `<div class="business-row">
     <span class="business-mark business-${g.kind}" aria-hidden="true">${marks[g.kind]}</span>
     <div class="business-main">
-      <div class="business-who">${kitSvg(g.managerId, 17)} <b>${esc(teamName(g.managerId))}</b> <span class="tag">${labels[g.kind]}</span></div>
+      <div class="business-who">${kitSvg(g.managerId, 17)} <b>${esc(teamName(g.managerId))}</b> <span class="tag">${labels[g.kind]}</span>${tradeWith(g)}</div>
       <div class="business-flow">
         <span class="business-label business-label-in">&#8593; IN</span> <span class="business-players business-players-in">${playerList(g.ins)}</span>
         ${g.outs.length ? `<span class="business-label business-label-out">&#8595; OUT</span> <span class="business-players business-players-out">${playerList(g.outs)}</span>` : ''}
@@ -14656,7 +14697,7 @@ function viewTable() {
         </tbody>
       </table>
       </div>
-      <p class="muted" style="font-size:11px;margin-top:6px">Tap a row for where the points came from &middot; &#9917; for the pitch.</p>
+      <p class="muted" style="font-size:11px;margin-top:6px">Tap a row for where the points came from &middot; &#9917; for the pitch.${form ? '' : ' Pts is table Points (3 a win); Ovr is points scored, the tiebreak. Top eight, above the dashed line, make the playoffs.'}</p>
     </div>
     ${h2hMatrixCard()}
     ${bracketCard()}`;
@@ -15406,6 +15447,7 @@ function viewRules() {
       <p class="rules-p"><b>Auto-subs:</b> if a starter doesn't play at all that gameweek, your bench comes in automatically <b>in the order you've set</b> — leftmost first (tap two bench players on the pitch view to reorder).</p>
       <h3>The season</h3>
       <p class="rules-p"><b>GW1–33</b>: regular season, head-to-head every week — everyone plays everyone, nearly three times over. Win 3, draw 1, loss 0.</p>
+      <p class="rules-p"><b>Points and points:</b> capital-P <b>Points</b> are table Points, 3 a win and 1 a draw, and they decide the table. Lowercase <b>points</b> are what your XI scores; the season&rsquo;s total (Ovr on the table) is the tiebreak. The dashed line on the table is the playoff line: top eight go through.</p>
       <p class="rules-p"><b>GW34</b>: handicap quarter-finals, one leg — top eight go through. 1v8, 2v7, 3v6, 4v5, with the higher seed starting on <b>the full table-Points gap</b> between the pair. Dominate the regular season, carry the cushion; scrape in level, get nothing.</p>
       <p class="rules-p"><b>GW35</b>: semi-finals, one leg — winner of 1v8 meets winner of 4v5, winner of 2v7 meets winner of 3v6. No handicaps from here.</p>
       <p class="rules-p"><b>GW36–38</b>: the final, three legs. Most legs won → cumulative points → higher regular-season finish. All other ties: higher seed advances.</p>
@@ -15418,7 +15460,7 @@ function viewRules() {
       <p class="muted" style="font-size:11.5px;margin-top:8px">Raw stats from the official FPL feed, scored by our table above. No captains. No bonus points. <b>No defensive-contribution (DEFCON) points.</b> Double gameweeks score on the week's combined stats.</p>
       <h3 style="margin-top:16px">Waivers &amp; trades</h3>
       <p class="rules-p"><b>Waivers:</b> the market runs to a fixed clock. The Trough closes <b>90 minutes before a gameweek's first kick-off</b>; while the gameweek plays, everyone is claim-only. Waivers resolve at <b>10am every Tuesday and Friday</b> (reverse table order — win a claim, drop to the back); the first run after the gameweek's last fixture reopens the Trough. The Chairman can run waivers early, skip one run by exception (claims roll to the next), or open/close the Trough entirely.</p>
-      <p class="rules-p"><b>The Trough:</b> whatever clears waivers is a free agent — first come, first served, instant. Squads stay at 14; someone always goes out.</p>
+      <p class="rules-p"><b>The Trough:</b> every Premier League player nobody owns. Whatever clears waivers is a free agent — first come, first served, instant. Squads stay at 14; someone always goes out.</p>
       <p class="rules-p"><b>The Window:</b> new arrivals go straight to the <b>Trough</b> between windows, under the usual signing and weekly waiver rules. The <b>January holding pen</b> opens on 1 January for a separate February run after the transfer window closes. The pen is then settled by the <b>Window Waiver</b> — one blind run, not a live draft: everybody lodges a list, nobody has to be at a keyboard. Two rounds, snaking. September uses reverse draft-night order; January starts at the bottom of the table as it stands when the run begins. A man signed this way costs you no waiver take and the regular Tuesday and Friday runs are unmoved. Whatever is left spills into the Trough.${windowWaiverDone() ? '' : ` <b>The next one runs ${esc(windowWaiverWhen())}.</b>`}</p>
       <p class="rules-p"><b>January:</b> new signings can't be taken until the window shuts — then it's bottom of the league up. Nitty-gritty confirmed nearer the time, as is tradition.</p>
       <p class="rules-p"><b>Trades:</b> player-for-player swaps between managers, agreed in the group, any time until the playoff lock. Doesn't use your waiver turn.</p>

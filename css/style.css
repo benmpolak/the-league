@@ -350,6 +350,13 @@ tr[data-drag], .qrow[draggable] { cursor: grab; }
   .squad-row { gap: 7px; }
   .squad-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .squad-row .sp-pts, .squad-row .xi-chip, .squad-row .pos-badge, .squad-row .shirt-no { flex: none; overflow: visible; }
+  /* the table's tap-a-club breakdown: its one-line stat rows set the whole
+     table's width, so the panel ran ~500px wide in a 340px box and cut
+     records mid-word (Wilko, panel review 29 Nov 2026). Its children are
+     now the width of the visible box (the viewport less the card's 50px
+     and the cell's padding) and stay pinned to its left edge, so the
+     panel reads in full wherever the table is scrolled. */
+  .bd-tr > td > * { width: calc(100vw - 66px); max-width: calc(100vw - 66px); min-width: 0; position: sticky; left: 8px; box-sizing: border-box; }
 }
 .squad-row .sp-pts { margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; }
 

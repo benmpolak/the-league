@@ -689,6 +689,26 @@ const SEED_SEASON = `(() => {
     g15.first.fbk === '2' && g15.first.src.includes('Photo-Missing') && g15.stable, JSON.stringify(g15));
   await c15.ctx.close();
 
+  /* G17 — the day the PL's next library goes live (photo mop-up, 29 Nov
+     2026): a man not yet shot for premierleague26 keeps this season's
+     premierleague25 photo instead of dropping to the years-old legacy one */
+  const c17 = await photoPage(u => u.includes('premierleague25') ? 'ok' : 'no');
+  const g17 = await c17.p.evaluate(async () => {
+    PHOTO_LIB = 'premierleague26';
+    const img = document.createElement('img');
+    img.className = 'headshot';
+    img.dataset.code = '424242';
+    img.src = PHOTO_NEW('424242');
+    document.body.appendChild(img);
+    await new Promise(r => setTimeout(r, 900));
+    const first = { fbk: img.dataset.fbk || null, src: img.src };
+    await new Promise(r => setTimeout(r, 500));
+    return { first, stable: img.src === first.src };
+  });
+  chk('G17: next library missing a man → this season\'s photo, not the legacy one',
+    g17.first.fbk === '0' && g17.first.src.includes('premierleague25') && g17.stable, JSON.stringify(g17));
+  await c17.ctx.close();
+
   /* G18 — 320px search palette */
   const g320 = await newPage(dCtx, baseUrl + '?demo', { width: 320, height: 650 });
   await g320.waitForFunction(() => {
