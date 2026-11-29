@@ -6,7 +6,13 @@
  *   - More is not lit on Home
  *   - a bare server fault reads as words; the league's refusals pass through
  *   - Rules explain Points and points and the Trough; the table caption too
- *   - the table's tap-a-club panel fits a phone */
+ *   - the table's tap-a-club panel fits a phone
+ *   - what's new since the last visit: the line in Needs your attention, NEW
+ *     tags and counts on the Wire and in History
+ *   - phone Trough: squad folded, one help line, no waiver line per row;
+ *     desktop Trough unchanged
+ *   - the who-makes-way sheet says why each greyed man can't go
+ *   - Media opens with the edition */
 const puppeteer = require('puppeteer-core');
 
 const BASE = process.env.TEST_BASE_URL || 'http://localhost:8125';
@@ -32,6 +38,20 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       await page.waitForFunction(() => typeof demoMode !== 'undefined' && demoMode && state.phase === 'season' && state.transfers.length > 0, { timeout: 20000 });
       await page.evaluate(() => { window.confirm = () => true; window.__autoConfirm = false; });
       await sleep(800);
+
+      // what's new since you last looked: a visit three hours ago, then back
+      await page.evaluate(() => { const x = Date.now() - 3 * 3600e3; seenSince = x; localStorage.setItem('tl2627-seen', JSON.stringify({ since: x, last: x })); });
+      await page.reload({ waitUntil: 'networkidle2' });
+      await page.waitForFunction(() => typeof demoMode !== 'undefined' && demoMode && state.phase === 'season' && state.transfers.length > 0, { timeout: 20000 });
+      await page.evaluate(() => { window.confirm = () => true; });
+      await sleep(800);
+      const fresh = await page.evaluate(() => ({
+        nudge: (document.querySelector('.since-nudge')?.textContent || '').replace(/\s+/g, ' '),
+        wireNew: document.querySelectorAll('.business-card .new-tag').length,
+        expected: state.transfers.filter(t => +t.t > seenSince).length,
+      }));
+      chk(`${label}: Needs your attention says what's new since the last visit`, /SINCE/.test(fresh.nudge) && /\d+ (deal|trade)/.test(fresh.nudge), JSON.stringify(fresh));
+      chk(`${label}: the Wire marks the new deals`, fresh.expected > 0 && fresh.wireNew > 0, JSON.stringify(fresh));
 
       const home = await page.evaluate(() => ({ view: state.view, moreLit: !!document.querySelector('.nav-more.active') }));
       chk(`${label}: More is not lit on Home`, home.view === 'dash' && !home.moreLit, JSON.stringify(home));
@@ -75,6 +95,20 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       });
       chk(`${label}: the search box never says "0 players sniffing about"`, trough.ph && !/— 0 players/.test(trough.ph), trough.ph);
       chk(`${label}: the help says Claim when every button does`, trough.anySign || (trough.help.length > 0 && trough.help.every(t => !/tap (<b>)?Sign/i.test(t) && /Claim/.test(t))), JSON.stringify(trough));
+      const layout = await page.evaluate(() => {
+        const lh = document.querySelector('.trough-help-long');
+        const fold = document.getElementById('trMyPitch');
+        return {
+          longHelp: lh ? getComputedStyle(lh).display : 'absent',
+          fold: !!fold, foldOpen: fold ? fold.open : null,
+          pitch: !!document.querySelector('.mu-pitch'),
+          banner: /every free agent is on waivers/i.test(document.body.innerText),
+          rowsRepeat: [...document.querySelectorAll('.pool-table tbody tr')].filter(r => /on waivers ·/.test(r.textContent)).length,
+        };
+      });
+      if (label === 'phone') chk('phone: the Trough squad folds and the long help goes', layout.fold && layout.foldOpen === false && layout.longHelp === 'none', JSON.stringify(layout));
+      else chk('desktop: the Trough pitch and the full help are unchanged', layout.pitch && !layout.fold && layout.longHelp !== 'none' && layout.longHelp !== 'absent', JSON.stringify(layout));
+      chk(`${label}: the waiver line isn't on every row when the banner says it`, !layout.banner || layout.rowsRepeat === 0, JSON.stringify(layout));
 
       // lodge one claim and his row reads his place on the list
       const claimed = await page.evaluate(async () => {
@@ -83,16 +117,37 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         const pid = b.dataset.trin;
         b.click();
         await new Promise(r => setTimeout(r, 700));
+        const dims = [...document.querySelectorAll('#outPickSheet button.dim')].map(x => x.querySelector('.out-why')?.textContent.trim() || '');
+        window.__dims = dims;
         const out = document.querySelector('#outPickSheet button[data-outpick]:not(.dim)');
-        if (!out) return { noOut: true };
+        if (!out) return { noOut: true, dims };
         out.click();
         await new Promise(r => setTimeout(r, 700));
         document.getElementById('cfYes')?.click();
         await new Promise(r => setTimeout(r, 1200));
         const row = document.querySelector(`button[data-trin="${pid}"]`);
-        return { label: row && row.textContent.trim() };
+        return { label: row && row.textContent.trim(), dims: window.__dims };
       });
       chk(`${label}: a claimed man's row reads "Claimed #1"`, claimed.skipped || claimed.label === 'Claimed #1', JSON.stringify(claimed));
+      chk(`${label}: every greyed man in the who-makes-way sheet says why`, claimed.skipped || (claimed.dims || []).every(d => d.length > 0), JSON.stringify(claimed.dims));
+
+      // History counts and marks what's new
+      await page.evaluate(() => { state.view = 'transfers'; transfersView.tab = 'history'; render(); });
+      await sleep(600);
+      const hist = await page.evaluate(() => ({
+        head: (document.querySelector('.hist-card .business-head')?.textContent || '').replace(/\s+/g, ' '),
+        tags: document.querySelectorAll('.hist-card .new-tag').length,
+      }));
+      chk(`${label}: History counts and marks what's new`, /NEW SINCE/.test(hist.head) && hist.tags > 0, JSON.stringify(hist));
+
+      // Media leads with the paper, the feed below
+      await page.evaluate(() => { state.view = 'media'; render(); });
+      await sleep(700);
+      const media = await page.evaluate(() => {
+        const top = el => el ? el.getBoundingClientRect().top + scrollY : null;
+        return { edition: top(document.getElementById('progRead')), feed: top(document.querySelector('.ch-room-inline')) };
+      });
+      chk(`${label}: Media opens with the edition above the feed`, media.edition != null && media.feed != null && media.edition < media.feed, JSON.stringify(media));
 
       // Rules and the table say what Points and points are
       await page.evaluate(() => { state.view = 'rules'; render(); });
