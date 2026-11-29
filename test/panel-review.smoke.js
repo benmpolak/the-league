@@ -109,6 +109,41 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       if (label === 'phone') chk('phone: the Trough squad folds and the long help goes', layout.fold && layout.foldOpen === false && layout.longHelp === 'none', JSON.stringify(layout));
       else chk('desktop: the Trough pitch and the full help are unchanged', layout.pitch && !layout.fold && layout.longHelp !== 'none' && layout.longHelp !== 'absent', JSON.stringify(layout));
       chk(`${label}: the waiver line isn't on every row when the banner says it`, !layout.banner || layout.rowsRepeat === 0, JSON.stringify(layout));
+      // thrown open or closed by the Chairman, the banner doesn't say it, so
+      // either the rows or the line above the list must
+      const ruled = await page.evaluate(async () => {
+        const out = {};
+        for (const ctl of ['open', 'closed']) {
+          state.waiverMeta = { ...(state.waiverMeta || {}), control: ctl };
+          render();
+          await new Promise(r => setTimeout(r, 300));
+          const rows = [...document.querySelectorAll('.pool-table tbody tr')];
+          const waivRows = rows.filter(r => r.querySelector('button[data-trin][data-waiv="1"]'));
+          const said = waivRows.length === 0 || waivRows.every(r => /on waivers/.test(r.textContent))
+            || [...document.querySelectorAll('div.muted')].some(d => /Everyone here is on waivers/.test(d.textContent))
+            || /every free agent is on waivers/i.test(document.body.innerText);
+          out[ctl] = { waivRows: waivRows.length, said };
+        }
+        state.waiverMeta = { ...(state.waiverMeta || {}), control: 'auto' };
+        render();
+        return out;
+      });
+      chk(`${label}: with the Chairman's hand on the Trough, waiver men still say so`, Object.values(ruled).every(x => x.said), JSON.stringify(ruled));
+      if (label === 'phone') {
+        const fold = await page.evaluate(async () => {
+          const d = document.getElementById('trMyPitch');
+          if (!d) return { none: true };
+          d.open = true;
+          await new Promise(r => setTimeout(r, 200));
+          const row = d.querySelector('[data-trout]');
+          row.click();
+          await new Promise(r => setTimeout(r, 200));
+          const note = d.querySelector('summary > .muted').textContent;
+          row.click(); // put him back
+          return { note, name: PLAYER_BY_ID[+row.dataset.trout]?.name };
+        });
+        chk('phone: the folded squad names the man making way', fold.none || fold.note === `${fold.name} making way`, JSON.stringify(fold));
+      }
 
       // lodge one claim and his row reads his place on the list
       const claimed = await page.evaluate(async () => {
@@ -145,9 +180,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       await sleep(700);
       const media = await page.evaluate(() => {
         const top = el => el ? el.getBoundingClientRect().top + scrollY : null;
-        return { edition: top(document.getElementById('progRead')), feed: top(document.querySelector('.ch-room-inline')) };
+        return { edition: top(document.getElementById('progRead')), feed: top(document.querySelector('.ch-room-inline')), mastheads: document.querySelectorAll('.ch-wordmark').length };
       });
       chk(`${label}: Media opens with the edition above the feed`, media.edition != null && media.feed != null && media.edition < media.feed, JSON.stringify(media));
+      chk(`${label}: Media prints its masthead once`, media.mastheads === 1, JSON.stringify(media));
 
       // Rules and the table say what Points and points are
       await page.evaluate(() => { state.view = 'rules'; render(); });

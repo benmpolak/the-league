@@ -254,7 +254,15 @@ try {
 function touchSeen() {
   try { localStorage.setItem(SEEN_KEY, JSON.stringify({ since: seenSince, last: Date.now() })); } catch { /* ignore */ }
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') touchSeen(); });
+// an installed app or a tab left open for days never reloads: coming back
+// after 30 minutes away starts a new visit, from when it was put away
+// (Fable check, 29 Nov 2026), and the next redraw marks from there
+let seenHiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { seenHiddenAt = Date.now(); touchSeen(); return; }
+  if (seenHiddenAt && Date.now() - seenHiddenAt > SEEN_GAP) { seenSince = seenHiddenAt; touchSeen(); }
+  seenHiddenAt = 0;
+});
 window.addEventListener('pagehide', touchSeen);
 setInterval(() => { if (document.visibilityState === 'visible') touchSeen(); }, 60e3);
 const isNewSince = ts => +ts > seenSince;
@@ -263,13 +271,23 @@ const newTag = ts => isNewSince(ts) ? ' <span class="tag new-tag">NEW</span>' : 
 // since this device last looked, tapping through to the full record. Toby
 // and Lee's "how did they do this" (panel review, 29 Nov 2026), kept to a
 // line in the existing box rather than a new card (Marc: no fourth place).
-function sinceLastHereNudge(mid) {
+// deals since the last visit, counted one way everywhere: a trade is one
+// deal however many ledger lines and Wire rows it makes (Fable check: History
+// said 6, the Wire 5, the line 5 for the same business)
+function newDealsSince() {
   const fresh = state.transfers.filter(t => isNewSince(t.t));
+  const trades = new Set(fresh.filter(t => t.trade).map(t => (t.trade === true ? `${t.managerId}:${t.gw}` : String(t.trade)))).size;
+  return { fresh, trades, deals: fresh.filter(t => !t.trade).length + trades };
+}
+const newDealsHeading = () => {
+  const n = newDealsSince().deals;
+  return n ? `<b class="new-count">${n} NEW</b> SINCE ${esc(fmtStamp(seenSince).toUpperCase())} &middot; ` : '';
+};
+function sinceLastHereNudge(mid) {
+  const { fresh, trades, deals } = newDealsSince();
   const run = lastWaiverRun();
   const ranSince = isNewSince(run);
   if (!fresh.length && !ranSince) return '';
-  const trades = new Set(fresh.filter(t => t.trade).map(t => (t.trade === true ? `${t.managerId}:${t.gw}` : String(t.trade)))).size;
-  const deals = fresh.filter(t => !t.trade).length + trades;
   const landed = ranSince ? fresh.filter(t => t.waiver && Math.abs((+t.t || 0) - run) < 1000) : [];
   const mine = landed.filter(t => t.managerId === mid).length;
   const bits = [];
@@ -9928,7 +9946,7 @@ function viewTransfers() {
     return `${head}<div class="card hist-card">
       <div class="business-head">
         <div><span class="business-kicker">The Transfer Wire</span><h2>Every move, on the record</h2></div>
-        <span class="muted">${(() => { const n = state.transfers.filter(x => isNewSince(x.t)).length; return n ? `<b class="new-count">${n} NEW</b> SINCE ${esc(fmtStamp(seenSince).toUpperCase())} &middot; ` : ''; })()}THE FULL LEDGER &middot; NOBODY FORGETS</span>
+        <span class="muted">${newDealsHeading()}THE FULL LEDGER &middot; NOBODY FORGETS</span>
       </div>
       <div class="hist-filters">${fbtn('', 'All')}${fbtn('trough', 'Trough')}${fbtn('waiver', 'Waivers')}${fbtn('trade', 'Trades')}${fbtn('window', 'Window')}</div>
       ${pg ? pg.secs.map(sectionHtml).join('') : '<p class="muted" style="margin-top:12px">Nothing yet. Cowards.</p>'}${pager}</div>`;
@@ -10269,6 +10287,9 @@ function bindTransfers() {
       const pid = +chip.dataset.trout;
       transfersView.out = transfersView.out === pid ? null : pid;
       document.querySelectorAll('[data-trout]').forEach(c => c.classList.toggle('sel', +c.dataset.trout === transfersView.out));
+      // the phone fold's heading names the man going (Fable check, 29 Nov)
+      const foldNote = document.querySelector('#trMyPitch > summary > .muted');
+      if (foldNote) foldNote.textContent = transfersView.out && PLAYER_BY_ID[transfersView.out] ? `${PLAYER_BY_ID[transfersView.out].name} making way` : 'tap to choose who makes way';
       // and Marc's dropdown follows the pitch. It used to sit there still
       // naming the last man you picked in it while a DIFFERENT player went out
       // — the sign button reads transfersView.out, not the select (Toby,
@@ -10353,9 +10374,11 @@ function bindTransfers() {
       // list instead; rows keep it whenever the list is mixed.
       const freeShown = shown.filter(p => !ownedBy[p.id] && !arrivalLocked(p));
       const allWaiv = freeShown.length > 0 && freeShown.every(p => onWaivers(p));
-      // with the Trough shut the page banner already says it; only an open
-      // Trough filtered down to waiver men needs the line here
-      const waivNote = allWaiv && twNow.open ? `Everyone here is on waivers${clearsTxt ? `, ${esc(clearsTxt)}` : ''}. ` : '';
+      // the page banner says it only on the clock's own shut (and on a mock
+      // night); thrown open or closed by the Chairman it doesn't (Fable
+      // check, 29 Nov 2026), so then the line above the list says it instead
+      const bannerSaysWaivers = !!twNow.mock || (waiverControl() === 'auto' && !twNow.open);
+      const waivNote = allWaiv && !bannerSaysWaivers ? `Everyone here is on waivers${clearsTxt ? `, ${esc(clearsTxt)}` : ''}. ` : '';
       const hint = outP ? `<div class="muted" style="font-size:11.5px;padding:2px 0 6px">${waivNote}Making room for ${esc(outP.name)} (${outP.pos}) to leave:</div>`
         : `<div class="muted" style="font-size:11.5px;padding:2px 0 6px">${waivNote}Tap ${allWaiv ? 'Claim' : 'Sign'} on the man you want and the Committee will ask who makes way${allWaiv ? '' : ': instant if he&rsquo;s free, a claim if he&rsquo;s on waivers'}. Tap a column to sort.</div>`;
       const table = `
@@ -11260,7 +11283,7 @@ function latestBusinessCard(compact = false) {
   return `<div class="card business-card${compact ? ' business-compact' : ''}">
     <div class="business-head">
       <div><span class="business-kicker">THE TRANSFER WIRE</span><h2>LATEST BUSINESS</h2></div>
-      <span class="muted">${(() => { const n = allGroups.filter(g => isNewSince(g.t)).length; return n ? `<b class="new-count">${n} NEW</b> SINCE ${esc(fmtStamp(seenSince).toUpperCase())} &middot; ` : ''; })()}COMPLETED DEALS ONLY</span>
+      <span class="muted">${newDealsHeading()}COMPLETED DEALS ONLY</span>
     </div>
     <div class="business-feed">${rows}</div>
     <button class="btn ghost business-history" data-goto="transfers">OPEN TRANSFER HISTORY <span aria-hidden="true">&#8594;</span></button>
@@ -11507,13 +11530,15 @@ function programmeCard() {
       <button class="btn ghost small" data-podopen="${esc(ep.id)}">Open</button>
     </div>`).join('')}
   </div>` : '';
+  // on the Media page this card now sits straight under the page's own
+  // masthead, so it doesn't print a second one (Fable check, 29 Nov 2026)
   return `<div class="card prog-card ch-card">
-    <div class="ch-card-mast">
+    ${state.view === 'media' ? '' : `<div class="ch-card-mast">
       <span class="ch-logo ch-logo-lg">c</span>
       <div class="ch-card-word"><div class="ch-wordmark">CUNTHANGER MEDIA</div><div class="ch-card-sub">The League’s media engine.</div></div>
       ${live ? '<span class="ch-live" style="margin-left:auto"><span class="rec"></span>LIVE</span>' : ''}
-      ${state.view !== 'media' ? `<button class="btn ghost small" data-goto="media" style="margin-left:${live ? '8px' : 'auto'}">Open Media &rarr;</button>` : ''}
-    </div>
+      <button class="btn ghost small" data-goto="media" style="margin-left:${live ? '8px' : 'auto'}">Open Media &rarr;</button>
+    </div>`}
     <div class="ch-grid">
       <div class="ch-tile ch-tile-paper">
         <div class="ch-tile-label ch-tile-label-paper"><span>The League Gazette${today ? ` &middot; ${esc(today.edition)}${today.gwN != null ? ` &middot; Gameweek ${today.gwN}` : ''}` : ''}</span>${today && gazetteUnread() ? '<span class="prog-new ch-new" aria-label="New edition">NEW EDITION</span>' : ''}</div>
