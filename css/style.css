@@ -361,6 +361,13 @@ tr[data-drag], .qrow[draggable] { cursor: grab; }
      line gives way instead (Fable check, 29 Nov 2026). */
   tr.bd-tr[id^="bd-"] > td > * { width: calc(100vw - 66px); max-width: calc(100vw - 66px); min-width: 0; position: sticky; left: 8px; box-sizing: border-box; }
   tr.bd-tr[id^="bd-"] .squad-row > span:not([class]):not([style]) { flex: none; overflow: visible; }
+  /* phone Trough: one help line, not three (panel review, 29 Nov 2026) —
+     the list's own line says the same, and the squad above is folded */
+  .trough-help-long { display: none; }
+  .trough-squad-fold > summary { list-style: none; }
+  .trough-squad-fold > summary::-webkit-details-marker { display: none; }
+  .trough-squad-fold > summary h2::after { content: ' \25BE'; font-size: 12px; color: var(--muted); }
+  .trough-squad-fold[open] > summary h2::after { content: ' \25B4'; }
 }
 .squad-row .sp-pts { margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; }
 
@@ -1657,6 +1664,11 @@ details[open] > .n6-summary::after { content: ' ▴'; }
 .offer-nudge:hover { background: rgba(233, 196, 106, .10); }
 .offer-nudge .gz-nudge-tag { background: var(--gold); color: #2a2008; animation: rec-blink 1.2s infinite; }
 .offer-nudge .gz-nudge-go { color: var(--gold); }
+/* what's new since this device last looked (panel review, 29 Nov 2026):
+   quiet, in the existing colours, no blinking */
+.since-nudge .gz-nudge-tag { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+.tag.new-tag { background: transparent; color: var(--accent); border: 1px solid var(--accent); font-weight: 800; }
+.new-count { color: var(--accent); }
 /* the holding pen, one man per chip so the Chairman can admit a late feed
    entry without opening the whole window (Marc, 21 Aug) */
 .pen-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }

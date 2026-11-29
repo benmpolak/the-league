@@ -235,6 +235,54 @@ let state = load() || freshState();
 const SYNC_OFF = new URLSearchParams(location.search).has('nosync');
 const WHO_KEY = `${LS_NS}-whoami`;
 const SPECT_KEY = `${LS_NS}-spectate`;
+/* "Since you were last here". The complaint relayed on 27 Nov ("hard to keep
+   up with all the trades and waivers") and all four of the panel review
+   (29 Nov 2026) agreed on the one true part: the record is complete but
+   nothing says what is new to YOU. Per device: business stamped after
+   seenSince is new. A visit runs until the app has been away 30 minutes, so
+   a reload or a look at WhatsApp doesn't wipe the marks; a device's first
+   visit marks nothing. Display only — nothing here is sent anywhere. */
+const SEEN_KEY = `${LS_NS}-seen`;
+const SEEN_GAP = 30 * 60e3;
+let seenSince = Date.now();
+try {
+  const now = Date.now();
+  const prev = JSON.parse(localStorage.getItem(SEEN_KEY) || 'null');
+  if (prev && +prev.last) seenSince = now - prev.last < SEEN_GAP ? (+prev.since || +prev.last) : +prev.last;
+  localStorage.setItem(SEEN_KEY, JSON.stringify({ since: seenSince, last: now }));
+} catch { /* storage-less: nothing is ever marked new */ }
+function touchSeen() {
+  try { localStorage.setItem(SEEN_KEY, JSON.stringify({ since: seenSince, last: Date.now() })); } catch { /* ignore */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') touchSeen(); });
+window.addEventListener('pagehide', touchSeen);
+setInterval(() => { if (document.visibilityState === 'visible') touchSeen(); }, 60e3);
+const isNewSince = ts => +ts > seenSince;
+const newTag = ts => isNewSince(ts) ? ' <span class="tag new-tag">NEW</span>' : '';
+// one line at the top of Needs your attention: the deals and the waiver run
+// since this device last looked, tapping through to the full record. Toby
+// and Lee's "how did they do this" (panel review, 29 Nov 2026), kept to a
+// line in the existing box rather than a new card (Marc: no fourth place).
+function sinceLastHereNudge(mid) {
+  const fresh = state.transfers.filter(t => isNewSince(t.t));
+  const run = lastWaiverRun();
+  const ranSince = isNewSince(run);
+  if (!fresh.length && !ranSince) return '';
+  const trades = new Set(fresh.filter(t => t.trade).map(t => (t.trade === true ? `${t.managerId}:${t.gw}` : String(t.trade)))).size;
+  const deals = fresh.filter(t => !t.trade).length + trades;
+  const landed = ranSince ? fresh.filter(t => t.waiver && Math.abs((+t.t || 0) - run) < 1000) : [];
+  const mine = landed.filter(t => t.managerId === mid).length;
+  const bits = [];
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  if (deals && deals === trades) bits.push(`<b>${plural(trades, 'trade', 'trades')}</b>`);
+  else if (deals) bits.push(`<b>${plural(deals, 'deal', 'deals')}</b>${trades ? `, ${trades} of them ${trades === 1 ? 'a trade' : 'trades'}` : ''}`);
+  if (ranSince) bits.push(`waivers ran ${esc(new Date(run).toLocaleDateString('en-GB', { weekday: 'short' }))}: ${landed.length ? `${landed.length} claim${landed.length === 1 ? '' : 's'} landed${mine ? `, ${mine} yours` : ''}` : 'nothing landed'}`);
+  return `<button type="button" class="gz-nudge since-nudge" data-goto="transfers">
+        <span class="gz-nudge-tag">SINCE ${esc(fmtStamp(seenSince).toUpperCase())}</span>
+        <span class="gz-nudge-copy">${bits.join(' &middot; ')}</span>
+        <span class="gz-nudge-go" aria-hidden="true">&rarr;</span>
+      </button>`;
+}
 // Online identity is unknown until Firebase Auth + the server-owned membership
 // have both answered. Never paint an old PIN-era localStorage identity while
 // those asynchronous reads are in flight: after the draft reordered managers,
@@ -2399,6 +2447,22 @@ function squadShapeOk(squad) {
   squad.forEach(p => c[p.pos]++);
   return ['GK', 'DF', 'MF', 'FW'].every(pos => c[pos] >= SQUAD_RULES.min[pos] && c[pos] <= SQUAD_RULES.max[pos]);
 }
+// which limit a deal breaks, in words a manager can act on. The claim sheet
+// greyed nine men of fourteen and only said why after a tap (all four of
+// the panel review, 29 Nov 2026). Same test as squadShapeOk, named.
+function shapeWhy(squad) {
+  const c = { GK: 0, DF: 0, MF: 0, FW: 0 };
+  squad.forEach(p => c[p.pos]++);
+  for (const pos of ['GK', 'DF', 'MF', 'FW']) {
+    if (c[pos] > SQUAD_RULES.max[pos]) return `${pos} full (${SQUAD_RULES.max[pos]} max)`;
+    if (c[pos] < SQUAD_RULES.min[pos]) return `Leaves ${pos} short (${SQUAD_RULES.min[pos]} min)`;
+  }
+  return 'Breaks the squad position limits';
+}
+// the phone Trough's squad fold (panel review, 29 Nov 2026) stays the way
+// the manager last left it, on this device
+function troughPitchOpen() { try { return localStorage.getItem(`${LS_NS}-trPitchOpen`) === '1'; } catch { return false; } }
+function setTroughPitchOpen(open) { try { localStorage.setItem(`${LS_NS}-trPitchOpen`, open ? '1' : '0'); } catch { /* storage-less: folds each visit */ } }
 function shirtNum(mid, pid) {
   return state.shirtNums?.[mid]?.[pid] ?? '–';
 }
@@ -5186,6 +5250,9 @@ const MEDIA_FEED_STEP = 40;
 let mediaFeedShown = MEDIA_FEED_STEP, mediaPcOpen = false;
 function viewMedia() {
   if (state.phase !== 'season') return `<div class="card"><h2>Cunthanger Media</h2><p class="muted">The presses roll when the season does.</p></div>`;
+  // the edition (programmeCard) sat 4,000–5,000px down, under forty feed
+  // posts, so the paper's Deals Desk was the last thing anyone reached
+  // (Toby, Marc, Lee, panel review 29 Nov 2026). Same cards, the paper first.
   return `<div class="card ch-card">
     <div class="ch-card-mast"><span class="ch-logo ch-logo-lg">c</span><div class="ch-card-word"><div class="ch-wordmark">CUNTHANGER MEDIA</div><div class="ch-card-sub">The League’s media engine.</div></div></div>
     <div class="ch-grid">${pressRoomTile()}</div>
@@ -5195,11 +5262,11 @@ function viewMedia() {
       ${pressConferencesRoom()}
     </details>
   </div>
+  ${programmeCard()}
   ${clubInboxCard()}
   <div class="card ch-room-inline" style="margin-top:14px">
     ${typeof Cunthanger !== 'undefined' ? cunthangerFeedHtml(mediaFeedShown, true) : ''}
-  </div>
-  ${programmeCard()}`;
+  </div>`;
 }
 function bindMedia() {
   bindCunthangerCard();
@@ -5453,8 +5520,9 @@ function chooseOutSheet(mid, inP, waiv, squadNow = null) {
     const rows = squad.map(p => {
       const dupe = waiv && claimed.has(`${inP.id}:${p.id}`);
       const ok = legalFor(p) && !dupe;
-      const why = dupe ? 'That exact claim is already on your list' : 'Breaks the squad position limits';
-      return `<button class="btn ghost small ${ok ? '' : 'dim'}" data-outpick="${p.id}" ${ok ? '' : `data-why="${esc(why)}" title="${esc(why)}"`} style="display:flex;align-items:center;gap:8px;width:100%;text-align:left;margin-bottom:6px"><span class="pos-badge pos-${p.pos}">${p.pos}</span> <b>${esc(p.name)}</b> <span class="muted" style="font-size:11px">${esc(p.club)}</span></button>`;
+      const why = dupe ? 'That exact claim is already on your list' : shapeWhy([...squad.filter(x => x.id !== p.id), inP]);
+      // the reason sits on the row itself, not only behind a tap
+      return `<button class="btn ghost small ${ok ? '' : 'dim'}" data-outpick="${p.id}" ${ok ? '' : `data-why="${esc(why)}" title="${esc(why)}"`} style="display:flex;align-items:center;gap:8px;width:100%;text-align:left;margin-bottom:6px"><span class="pos-badge pos-${p.pos}">${p.pos}</span> <b>${esc(p.name)}</b> <span class="muted" style="font-size:11px">${esc(p.club)}</span>${ok ? '' : `<span class="muted out-why" style="font-size:11px;margin-left:auto;text-align:right">${esc(why)}</span>`}</button>`;
     }).join('');
     ov.innerHTML = `<div class="card" style="max-width:420px;width:94%;max-height:80vh;overflow-y:auto">
       <h2 style="margin-bottom:6px">${waiv ? 'Claim' : 'Sign'} ${esc(inP.name)} &mdash; who makes way?</h2>
@@ -9420,14 +9488,21 @@ function viewTransfers() {
           ${tag}<span class="pos-badge pos-${p.pos}">${p.pos}</span>${kitImg(p.team, p.pos === 'GK', p)}<span>${esc(p.name)}</span>
           <span class="muted" style="margin-left:auto;font-size:11px">${nextOppHtml(p.team, GAMEWEEKS[tgw].n)}</span>
         </div>`;
-      return `<div class="card" style="margin-bottom:14px">
-        <h2>&#128101; ${esc(teamName(mid))} <span class="muted" style="font-weight:400;font-size:12px">tap the player who makes way</span></h2>
-        <div class="quota-bar" style="margin:2px 0 8px">${quotaPills(mid)}</div>
-        <div class="side-squad">
+      // still the whole first screen: the first free agent sat ~1,400px down
+      // under fourteen of your own men (all four of the panel review, 29 Nov
+      // 2026). Folded to its name and position counts, as the Trade desk
+      // does; Claim/Sign on any row still asks who makes way, a man already
+      // put up keeps it open, and once opened it stays open on this device.
+      const outNow = transfersView.out && PLAYER_BY_ID[transfersView.out];
+      const open = !!outNow || troughPitchOpen();
+      return `<details class="card trough-squad-fold" style="margin-bottom:14px" id="trMyPitch"${open ? ' open' : ''}>
+        <summary style="cursor:pointer"><h2 style="display:inline">&#128101; ${esc(teamName(mid))}</h2> <span class="muted" style="font-weight:400;font-size:12px">${outNow ? `${esc(outNow.name)} making way` : 'tap to choose who makes way'}</span>
+          <span class="quota-bar" style="display:flex;margin:6px 0 2px">${quotaPills(mid)}</span></summary>
+        <div class="side-squad" style="margin-top:6px">
           ${['GK', 'DF', 'MF', 'FW'].map(pos => starters.filter(p => p.pos === pos).map(p => row(p)).join('')).join('')}
           ${benchFor(mid, tgw).map((p, bi) => row(p, `<span class="tag" style="font-size:9px;padding:1px 5px">B${bi + 1}</span>`)).join('')}
         </div>
-      </div>`;
+      </details>`;
     }
     return `<div class="card" style="margin-bottom:14px">
       <h2>&#128101; ${esc(teamName(mid))} <span class="muted" style="font-weight:400;font-size:12px">tap the player who makes way</span></h2>
@@ -9604,7 +9679,7 @@ function viewTransfers() {
     })();
     return `${head}${myPitchCard}${wdSign}<div class="card">
       <h2>Waivers &amp; The Trough ${status}</h2>
-      <p class="muted" style="font-size:12px;margin-bottom:10px">Tap your <b>player out</b> on the pitch above then <b>${verbNow}</b> — or just tap <b>${verbNow}</b> on the man you want and pick who makes way. ${signableNow ? 'Instant if free, a waiver request if he&rsquo;s on waivers.' : 'Everyone is on waivers until the run, so it&rsquo;s a waiver request.'}</p>
+      <p class="muted trough-help-long" style="font-size:12px;margin-bottom:10px">Tap your <b>player out</b> on the pitch above then <b>${verbNow}</b> — or just tap <b>${verbNow}</b> on the man you want and pick who makes way. ${signableNow ? 'Instant if free, a waiver request if he&rsquo;s on waivers.' : 'Everyone is on waivers until the run, so it&rsquo;s a waiver request.'}</p>
       ${basketHint}${basketCard}
       ${(() => {
         // the waiver list lives on its own tab now (Ian, 25 Aug: 30 requests
@@ -9821,7 +9896,7 @@ function viewTransfers() {
       return `<div class="hist-row">
       <span class="business-mark business-${kindOf(t)}" aria-hidden="true">${marks[kindOf(t)]}</span>
       <div class="hist-main">
-        <div class="business-who">${head} <span class="tag">${kindOf(t)}</span>${t.t ? ` <span class="muted hist-when">${fmtStamp(t.t)}</span>` : ''}</div>
+        <div class="business-who">${head} <span class="tag">${kindOf(t)}</span>${newTag(t.t)}${t.t ? ` <span class="muted hist-when">${fmtStamp(t.t)}</span>` : ''}</div>
         ${flow}
       </div>
       <button class="btn ghost small hist-rcbtn" data-rc="${key}">Report card <span aria-hidden="true">&#9662;</span></button>
@@ -9853,7 +9928,7 @@ function viewTransfers() {
     return `${head}<div class="card hist-card">
       <div class="business-head">
         <div><span class="business-kicker">The Transfer Wire</span><h2>Every move, on the record</h2></div>
-        <span class="muted">THE FULL LEDGER &middot; NOBODY FORGETS</span>
+        <span class="muted">${(() => { const n = state.transfers.filter(x => isNewSince(x.t)).length; return n ? `<b class="new-count">${n} NEW</b> SINCE ${esc(fmtStamp(seenSince).toUpperCase())} &middot; ` : ''; })()}THE FULL LEDGER &middot; NOBODY FORGETS</span>
       </div>
       <div class="hist-filters">${fbtn('', 'All')}${fbtn('trough', 'Trough')}${fbtn('waiver', 'Waivers')}${fbtn('trade', 'Trades')}${fbtn('window', 'Window')}</div>
       ${pg ? pg.secs.map(sectionHtml).join('') : '<p class="muted" style="margin-top:12px">Nothing yet. Cowards.</p>'}${pager}</div>`;
@@ -10174,6 +10249,10 @@ function bindTransfers() {
   ['#bkGo', '#bkGoBar'].forEach(sel => { const b = $(sel); if (b) b.onclick = () => signBasket(b); });
   const msq = $('#trMySquad');
   if (msq) msq.ontoggle = () => { window._trSquadOpen = msq.open; };
+  // the phone squad fold remembers being opened; a man put up holds it open
+  // without that counting as the manager's choice
+  const mpf = $('#trMyPitch');
+  if (mpf) mpf.ontoggle = () => { if (!transfersView.out) setTroughPitchOpen(mpf.open); };
   // Chairman's office
   const rw = $('#runWaivers');
   if (rw) rw.onclick = () => { if (confirm('Process waivers now for everyone? Requests go through in reverse table order and the Trough opens.')) processWaivers(true); };
@@ -10268,8 +10347,17 @@ function bindTransfers() {
         : `clears ${fmtWhen(nextLiveWaiverRun())}`;
       const total = pool.length;
       const shown = pool.slice(0, transfersView.limit);
-      const hint = outP ? `<div class="muted" style="font-size:11.5px;padding:2px 0 6px">Making room for ${esc(outP.name)} (${outP.pos}) to leave:</div>`
-        : `<div class="muted" style="font-size:11.5px;padding:2px 0 6px">Browsing the Trough — tap ${shown.some(p => !ownedBy[p.id] && !arrivalLocked(p) && !onWaivers(p)) ? 'Sign' : 'Claim'} on the man you want and the Committee will ask who makes way. Tap a column to sort.</div>`;
+      // "on waivers · clears Tue 10:00" on every row, when every row shares it,
+      // made each player four or five lines on a phone, four to a screen
+      // (Toby, Marc, Wilko, panel review 29 Nov 2026). Said once above the
+      // list instead; rows keep it whenever the list is mixed.
+      const freeShown = shown.filter(p => !ownedBy[p.id] && !arrivalLocked(p));
+      const allWaiv = freeShown.length > 0 && freeShown.every(p => onWaivers(p));
+      // with the Trough shut the page banner already says it; only an open
+      // Trough filtered down to waiver men needs the line here
+      const waivNote = allWaiv && twNow.open ? `Everyone here is on waivers${clearsTxt ? `, ${esc(clearsTxt)}` : ''}. ` : '';
+      const hint = outP ? `<div class="muted" style="font-size:11.5px;padding:2px 0 6px">${waivNote}Making room for ${esc(outP.name)} (${outP.pos}) to leave:</div>`
+        : `<div class="muted" style="font-size:11.5px;padding:2px 0 6px">${waivNote}Tap ${allWaiv ? 'Claim' : 'Sign'} on the man you want and the Committee will ask who makes way${allWaiv ? '' : ': instant if he&rsquo;s free, a claim if he&rsquo;s on waivers'}. Tap a column to sort.</div>`;
       const table = `
       <div style="overflow-x:auto">
       <table class="pool-table">
@@ -10287,7 +10375,7 @@ function bindTransfers() {
           const needOut = !ownerMid && !locked && !outP;
           const ok = !ownerMid && !locked && outP && squadShapeOk([...squadAfterOut, p]) && !dupe;
           const why = locked ? `In the holding pen — he is settled by the Window Waiver${windowWaiverDone() ? '' : `, ${windowWaiverWhen()}`}, not this one`
-            : !outP ? 'Tap to choose who makes way' : dupe ? 'That exact claim is already on your list' : 'Breaks the squad position limits';
+            : !outP ? 'Tap to choose who makes way' : dupe ? 'That exact claim is already on your list' : shapeWhy([...squadAfterOut, p]);
           const m = metricsFor(p);
           const action = ownerMid
             ? (ownerMid === mid ? '<span class="muted" style="font-size:11px">yours</span>' : `<button class="btn ghost small" data-trtrade="${ownerMid}:${p.id}" title="Open the trade desk with ${esc(managerName(ownerMid))}">Trade</button>`)
@@ -10300,7 +10388,7 @@ function bindTransfers() {
                 : `<button class="btn small bk-btn" data-trbasket="${p.id}" ${transfersView.basketBusy ? 'disabled' : ''} title="Add to your basket — sign the lot in one go" aria-label="Add ${esc(p.name)} to your basket">+ Basket</button>`)
             : `<button class="btn small ${waiv || locked ? 'ghost' : ''} ${ok || needOut ? '' : 'dim'}" data-trin="${p.id}" data-waiv="${waiv ? 1 : 0}" ${needOut ? 'data-needout="1"' : ''} ${ok || needOut ? '' : `data-why="${esc(why)}" title="${esc(why)}"`}>${locked ? '&#128274;' : waiv ? (claimRank.has(p.id) ? `Claimed #${claimRank.get(p.id)}` : 'Claim') : 'Sign'}</button>`;
           return `<tr class="${statusClass(p)}">
-            <td class="pcol"><div class="pcell">${photoImg(p)}<div><button type="button" class="pname plink player-name-btn" data-pcard="${p.id}" title="Open ${esc(playerDisplayName(p))}'s stats">${natFlag(p)} <span class="pn-txt">${esc(playerDisplayName(p))}</span></button>${provChip(p)}<div class="pclub">${flagImg(p.team)} ${esc(p.club)} · <span class="pos-badge pos-${p.pos}">${p.pos}</span> <span class="pfx">· ${nextFxHtml(p.team, landingGwN)}</span>${ownerMid ? ` · <b style="color:var(--text)">${esc(teamName(ownerMid))}</b>${onBlock(p.id) ? ' · <span style="color:var(--accent)">&#128276; transfer-listed</span>' : ''}` : locked ? ' · <span class="muted">&#128274; new arrival</span>' : waiv ? ` · <span style="color:var(--accent)">on waivers${clearsTxt ? ` · ${esc(clearsTxt)}` : ''}</span>` : ' · <span class="muted">free</span>'}</div></div></div></td>
+            <td class="pcol"><div class="pcell">${photoImg(p)}<div><button type="button" class="pname plink player-name-btn" data-pcard="${p.id}" title="Open ${esc(playerDisplayName(p))}'s stats">${natFlag(p)} <span class="pn-txt">${esc(playerDisplayName(p))}</span></button>${provChip(p)}<div class="pclub">${flagImg(p.team)} ${esc(p.club)} · <span class="pos-badge pos-${p.pos}">${p.pos}</span> <span class="pfx">· ${nextFxHtml(p.team, landingGwN)}</span>${ownerMid ? ` · <b style="color:var(--text)">${esc(teamName(ownerMid))}</b>${onBlock(p.id) ? ' · <span style="color:var(--accent)">&#128276; transfer-listed</span>' : ''}` : locked ? ' · <span class="muted">&#128274; new arrival</span>' : waiv ? (allWaiv ? '' : ` · <span style="color:var(--accent)">on waivers${clearsTxt ? ` · ${esc(clearsTxt)}` : ''}</span>`) : ' · <span class="muted">free</span>'}</div></div></div></td>
             <td>${statusChip(p)}</td>
             ${cols.map(c => `<td class="num${c.cls || ''}" data-stat="${c.k}">${c.v(m, p)}</td>`).join('')}
             <td class="act-more"><div class="row-actions">${compareButtonHtml(p.id)}${watchBtnHtml(mid, p.id)}</div></td>
@@ -10747,6 +10835,7 @@ function viewDash() {
     <div class="dash-side-stack">
     <div class="card dash-attention">
       <h2>Needs your attention</h2>
+      ${sinceLastHereNudge(mid)}
       ${offersIn.length ? `<button type="button" class="gz-nudge offer-nudge" id="offerNudge">
         <span class="gz-nudge-tag">OFFER IN</span>
         <span class="gz-nudge-copy">${offersIn.length === 1
@@ -11141,7 +11230,7 @@ function latestBusinessCard(compact = false) {
   const rowHtml = g => `<div class="business-row">
     <span class="business-mark business-${g.kind}" aria-hidden="true">${marks[g.kind]}</span>
     <div class="business-main">
-      <div class="business-who">${kitSvg(g.managerId, 17)} <b>${esc(teamName(g.managerId))}</b> <span class="tag">${labels[g.kind]}</span></div>${tradeWith(g)}
+      <div class="business-who">${kitSvg(g.managerId, 17)} <b>${esc(teamName(g.managerId))}</b> <span class="tag">${labels[g.kind]}</span>${newTag(g.t)}</div>${tradeWith(g)}
       <div class="business-flow">
         <span class="business-label business-label-in">&#8593; IN</span> <span class="business-players business-players-in">${playerList(g.ins)}</span>
         ${g.outs.length ? `<span class="business-label business-label-out">&#8595; OUT</span> <span class="business-players business-players-out">${playerList(g.outs)}</span>` : ''}
@@ -11171,7 +11260,7 @@ function latestBusinessCard(compact = false) {
   return `<div class="card business-card${compact ? ' business-compact' : ''}">
     <div class="business-head">
       <div><span class="business-kicker">THE TRANSFER WIRE</span><h2>LATEST BUSINESS</h2></div>
-      <span class="muted">COMPLETED DEALS ONLY</span>
+      <span class="muted">${(() => { const n = allGroups.filter(g => isNewSince(g.t)).length; return n ? `<b class="new-count">${n} NEW</b> SINCE ${esc(fmtStamp(seenSince).toUpperCase())} &middot; ` : ''; })()}COMPLETED DEALS ONLY</span>
     </div>
     <div class="business-feed">${rows}</div>
     <button class="btn ghost business-history" data-goto="transfers">OPEN TRANSFER HISTORY <span aria-hidden="true">&#8594;</span></button>
