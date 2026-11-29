@@ -1667,7 +1667,13 @@ details[open] > .n6-summary::after { content: ' ▴'; }
 /* what's new since this device last looked (panel review, 29 Nov 2026):
    quiet, in the existing colours, no blinking */
 .since-nudge .gz-nudge-tag { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
-.tag.new-tag { background: transparent; color: var(--accent); border: 1px solid var(--accent); font-weight: 800; }
+/* a new deal: a ring on its icon and NEW underneath, so the name line keeps
+   its room on a phone (Ben, 29 Nov 2026: "WA Wander…", "The Dog's P…") */
+.is-new > .business-mark { position: relative; box-shadow: 0 0 0 2px var(--accent); }
+.is-new > .business-mark::after {
+  content: 'NEW'; position: absolute; top: calc(100% + 4px); left: 50%; transform: translateX(-50%);
+  font-size: 8px; font-weight: 800; letter-spacing: .08em; line-height: 1; color: var(--accent);
+}
 .new-count { color: var(--accent); }
 /* the holding pen, one man per chip so the Chairman can admit a late feed
    entry without opening the whole window (Marc, 21 Aug) */
