@@ -30,6 +30,23 @@
             "maintenance": {
               ".read": true
             }
+          },
+          "usage": {
+            "$uid": {
+              "$day": {
+                "$dev": {
+                  ".write": "auth != null && auth.uid === $uid && root.child('v2/leagues/' + $league + '/server/membership/' + $uid + '/managerId').exists() && $day.matches(/^20[0-9][0-9]-[01][0-9]-[0-3][0-9]$/) && $dev.matches(/^[a-z0-9]+$/) && $dev.length >= 8 && $dev.length <= 16",
+                  ".validate": "newData.hasChildren(['m', 't', 'f']) && newData.child('m').val() === root.child('v2/leagues/' + $league + '/server/membership/' + $uid + '/managerId').val()",
+                  "m": { ".validate": "newData.isNumber()" },
+                  "t": { ".validate": "newData.isNumber() && newData.val() <= now + 60000" },
+                  "f": { ".validate": "newData.isString() && newData.val().matches(/^[a-z-]+$/) && newData.val().length <= 16" },
+                  "v": { "$k": { ".validate": "$k.matches(/^[a-z][a-z0-9]*$/) && $k.length <= 16 && newData.isNumber() && newData.val() >= 0 && newData.val() <= 86400" } },
+                  "o": { "$k": { ".validate": "$k.matches(/^[a-z][a-z0-9]*$/) && $k.length <= 16 && newData.isNumber() && newData.val() >= 0 && newData.val() <= 10000" } },
+                  "k": { "$k": { ".validate": "$k.matches(/^[a-z][a-z0-9]*:[a-zA-Z_-]+$/) && $k.length <= 48 && newData.isNumber() && newData.val() >= 0 && newData.val() <= 10000" } },
+                  "$other": { ".validate": false }
+                }
+              }
+            }
           }
         }
       }
