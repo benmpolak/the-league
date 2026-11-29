@@ -47,9 +47,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       await sleep(800);
       const fresh = await page.evaluate(() => ({
         nudge: (document.querySelector('.since-nudge')?.textContent || '').replace(/\s+/g, ' '),
-        wireNew: document.querySelectorAll('.business-card .new-tag').length,
+        wireNew: document.querySelectorAll('.business-card .business-row.is-new').length,
         expected: state.transfers.filter(t => +t.t > seenSince).length,
+        // the mark carries NEW; nothing is added to the name line
+        markWord: (() => { const m = document.querySelector('.business-card .is-new > .business-mark'); return m ? getComputedStyle(m, '::after').content : ''; })(),
+        inNameLine: document.querySelectorAll('.business-card .business-who .tag').length - document.querySelectorAll('.business-card .business-row').length,
       }));
+      chk(`${label}: NEW sits on the deal's mark, not in the name line`, fresh.markWord === '"NEW"' && fresh.inNameLine === 0, JSON.stringify(fresh));
       chk(`${label}: Needs your attention says what's new since the last visit`, /SINCE/.test(fresh.nudge) && /\d+ (deal|trade)/.test(fresh.nudge), JSON.stringify(fresh));
       chk(`${label}: the Wire marks the new deals`, fresh.expected > 0 && fresh.wireNew > 0, JSON.stringify(fresh));
 
@@ -171,7 +175,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       await sleep(600);
       const hist = await page.evaluate(() => ({
         head: (document.querySelector('.hist-card .business-head')?.textContent || '').replace(/\s+/g, ' '),
-        tags: document.querySelectorAll('.hist-card .new-tag').length,
+        tags: document.querySelectorAll('.hist-card .hist-row.is-new').length,
       }));
       chk(`${label}: History counts and marks what's new`, /NEW SINCE/.test(hist.head) && hist.tags > 0, JSON.stringify(hist));
 

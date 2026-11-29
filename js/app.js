@@ -266,7 +266,11 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pagehide', touchSeen);
 setInterval(() => { if (document.visibilityState === 'visible') touchSeen(); }, 60e3);
 const isNewSince = ts => +ts > seenSince;
-const newTag = ts => isNewSince(ts) ? ' <span class="tag new-tag">NEW</span>' : '';
+// a new deal is marked on its icon (ring and NEW underneath), not with a tag
+// in the name line, which squeezed club names to "WA Wander…" on a phone
+// (Ben, 29 Nov 2026). The hidden word keeps it for screen readers.
+const newRow = ts => isNewSince(ts) ? ' is-new' : '';
+const newWord = ts => isNewSince(ts) ? ' <span class="sr-only">new</span>' : '';
 // one line at the top of Needs your attention: the deals and the waiver run
 // since this device last looked, tapping through to the full record. Toby
 // and Lee's "how did they do this" (panel review, 29 Nov 2026), kept to a
@@ -9911,10 +9915,10 @@ function viewTransfers() {
             <span class="business-label business-label-in">&#8593; IN</span> ${pbit(PLAYER_BY_ID[t.inId], 'hist-in')}
             <span class="business-label business-label-out">&#8595; OUT</span> ${pbit(PLAYER_BY_ID[t.outId], 'hist-out')}
           </div>`;
-      return `<div class="hist-row">
+      return `<div class="hist-row${newRow(t.t)}">
       <span class="business-mark business-${kindOf(t)}" aria-hidden="true">${marks[kindOf(t)]}</span>
       <div class="hist-main">
-        <div class="business-who">${head} <span class="tag">${kindOf(t)}</span>${newTag(t.t)}${t.t ? ` <span class="muted hist-when">${fmtStamp(t.t)}</span>` : ''}</div>
+        <div class="business-who">${head} <span class="tag">${kindOf(t)}</span>${newWord(t.t)}${t.t ? ` <span class="muted hist-when">${fmtStamp(t.t)}</span>` : ''}</div>
         ${flow}
       </div>
       <button class="btn ghost small hist-rcbtn" data-rc="${key}">Report card <span aria-hidden="true">&#9662;</span></button>
@@ -11250,10 +11254,10 @@ function latestBusinessCard(compact = false) {
     const other = tr ? (tr.from === g.managerId ? tr.to : tr.from) : null;
     return other != null && other !== g.managerId ? `<div class="muted business-with">with ${esc(teamName(other))}</div>` : '';
   };
-  const rowHtml = g => `<div class="business-row">
+  const rowHtml = g => `<div class="business-row${newRow(g.t)}">
     <span class="business-mark business-${g.kind}" aria-hidden="true">${marks[g.kind]}</span>
     <div class="business-main">
-      <div class="business-who">${kitSvg(g.managerId, 17)} <b>${esc(teamName(g.managerId))}</b> <span class="tag">${labels[g.kind]}</span>${newTag(g.t)}</div>${tradeWith(g)}
+      <div class="business-who">${kitSvg(g.managerId, 17)} <b>${esc(teamName(g.managerId))}</b> <span class="tag">${labels[g.kind]}</span>${newWord(g.t)}</div>${tradeWith(g)}
       <div class="business-flow">
         <span class="business-label business-label-in">&#8593; IN</span> <span class="business-players business-players-in">${playerList(g.ins)}</span>
         ${g.outs.length ? `<span class="business-label business-label-out">&#8595; OUT</span> <span class="business-players business-players-out">${playerList(g.outs)}</span>` : ''}
