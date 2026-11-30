@@ -48,6 +48,18 @@ const chk = (name, ok, detail = '') => {
 
     /* ----- the table ----- */
     const board = draftBoard();
+    /* A benched man can score below nought (Manzambi, -3 on the bench in
+       GW1 on the 30 Nov feed), and then the eleven bank MORE than all
+       fourteen. Allow exactly that much and no more. */
+    const benchNeg = mid => {
+      let n = 0;
+      for (let i = 0; i < GAMEWEEKS.length; i++) {
+        if (!gwUnderway(i)) continue;
+        const xi = new Set(effectiveXI(mid, i).xi);
+        for (const p of squadAt(mid, i)) if (!xi.has(p.id)) n += Math.min(0, gwPlayerPoints(p.id, i));
+      }
+      return n;
+    };
     t('every manager who drafted gets a row', board.length === state.managers.length,
       `${board.length} of ${state.managers.length}`);
     t('and each row carries his whole draft', board.every(r => r.picks.length === 14),
@@ -154,7 +166,7 @@ const chk = (name, ok, detail = '') => {
         });
       })());
       t('(control) an ordinary season leaves every team short of its own draft',
-        board.every(r => r.banked - r.pts <= 0),
+        board.every(r => r.banked - r.pts <= -benchNeg(r.m.id)),
         board.map(r => r.banked - r.pts).join(','));
       // now hand one team a big signing it never drafted, and the gap must flip
       const victim = board[board.length - 1];
@@ -181,7 +193,7 @@ const chk = (name, ok, detail = '') => {
        Draft has to move when the squad stops being the drafted squad. */
     (() => {
       t('Squad counts the bench, so it is never less than the XI banked',
-        board.every(r => r.squad >= r.banked),
+        board.every(r => r.squad >= r.banked + benchNeg(r.m.id)),
         board.map(r => `${r.squad}>=${r.banked}`).slice(0, 3).join(' '));
       t('and it agrees with a walk of the squad, week by week', (() => {
         const r = board[0];
