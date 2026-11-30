@@ -180,10 +180,14 @@ const chk = (name, ok, detail = '') => {
          run is worth nothing — hunt for a pair the rules genuinely refuse and
          insist deadClaim refuses it for that reason and no other. */
       const sq = squadAt(mid, tgw);
+      /* Re-read who is owned now, not at setup: the Trough move above signed
+         a replacement defender, and on the 30 Nov FPL data the hunt picked
+         him (White) and got "already signed" instead of "illegal squad". */
+      const ownedNow = ownedIdsAt(tgw);
       let illegal = null;
       for (const out of sq) {
         for (const inP of PLAYERS) {
-          if (owned.has(inP.id) || arrivalLocked(inP)) continue;
+          if (ownedNow.has(inP.id) || arrivalLocked(inP)) continue;
           if (squadShapeOk([...sq.filter(x => x.id !== out.id), inP])) continue;
           illegal = { in: inP.id, out: out.id };
           break;
