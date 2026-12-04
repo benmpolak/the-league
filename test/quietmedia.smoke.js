@@ -108,17 +108,27 @@ const base = process.env.TEST_BASE_URL || 'http://localhost:8125';
       localStorage.removeItem(`${LS_NS}-ch-takeover`); window._chAlertShown = false;
       const auto = window.__autoConfirm; window.__autoConfirm = false; demoMode = false;
       const mute = localStorage.getItem('tl2627-mute'); localStorage.setItem('tl2627-mute', '1');
+      // the launch alert itself is past its last day (4 Dec 2026), so stand in
+      // an alert that is still running to prove quiet media holds one back...
+      const lastDay = Cunthanger.TAKEOVER.until;
+      Cunthanger.TAKEOVER.until = new Date(Date.now() + 864e5).toISOString();
       cunthangerTakeover();
       const whenQuiet = !!document.querySelector('.ch-alert-ov');
       setQuietMedia(false);
       cunthangerTakeover();
       const whenLoud = !!document.querySelector('.ch-alert-ov');
       document.querySelectorAll('.overlay').forEach(o => o.remove());
+      // ...and that the real one, as shipped, no longer goes off for anybody
+      Cunthanger.TAKEOVER.until = lastDay;
+      localStorage.removeItem(`${LS_NS}-ch-takeover`); window._chAlertShown = false;
+      cunthangerTakeover();
+      const afterLastDay = !!document.querySelector('.ch-alert-ov');
+      document.querySelectorAll('.overlay').forEach(o => o.remove());
       demoMode = true; window.__autoConfirm = auto;
       if (mute == null) localStorage.removeItem('tl2627-mute'); else localStorage.setItem('tl2627-mute', mute);
-      return { whenQuiet, whenLoud };
+      return { whenQuiet, whenLoud, afterLastDay, hasLastDay: !!lastDay };
     });
-    assert.deepEqual(alert, { whenQuiet: false, whenLoud: true }, 'quiet media holds back the takeover alert');
+    assert.deepEqual(alert, { whenQuiet: false, whenLoud: true, afterLastDay: false, hasLastDay: true }, 'quiet media holds back a running alert, and the launch alert is over');
     await page.evaluate(() => { setQuietMedia(true); state.view = 'media'; render(); });
     assert.ok(await page.$('.ch-room-inline .ch-post'), 'the Media tab carries on under quiet media');
     for (const width of [320, 1280]) {

@@ -5498,12 +5498,16 @@ function cunthangerTakeover() {
   if (!syncOn() || window.__autoConfirm) return;
   // a manager who asked for quiet media gets no government alert either
   if (quietMedia()) return;
-  const KEY = `${LS_NS}-ch-takeover`;
+  // an alert past its last day is over, on every device (see TAKEOVER.until)
+  const T = Cunthanger.TAKEOVER;
+  if (T.until && Date.now() > Date.parse(T.until)) return;
+  // the first alert keeps its original key, so nobody who has seen it sees it
+  // again; a later one is remembered under its own id
+  const KEY = !T.id || T.id === 'launch-sept-2026' ? `${LS_NS}-ch-takeover` : `${LS_NS}-ch-takeover-${T.id}`;
   try { if (localStorage.getItem(KEY)) return; } catch { return; }
   if (document.querySelector('.overlay')) return; // it will try again next render
   window._chAlertShown = true;
   try { localStorage.setItem(KEY, '1'); } catch {} // shown = seen, whichever way it is dismissed (sol P2-3)
-  const T = Cunthanger.TAKEOVER;
   const ov = document.createElement('div');
   ov.className = 'overlay ch-alert-ov';
   ov.innerHTML = `<div class="ch-alert" role="alertdialog" aria-label="Emergency alert">
@@ -5745,7 +5749,10 @@ function chooseOutSheet(mid, inP, waiv, squadNow = null, again = false) {
       <h2 style="margin-bottom:6px">${again ? `${esc(inP.name)} again &mdash; who else could make way?` : `${waiv ? 'Claim' : 'Sign'} ${esc(inP.name)} &mdash; who makes way?`}</h2>
       <p class="muted" style="font-size:12px;margin-bottom:10px">${again ? 'Each man you pick is another request on the end of your waiver list, in the order you pick them. Only one can land.' : waiv ? 'Pick the man your claim would let go.' : `Pick the man who goes to waivers when ${esc(inP.name)} comes in.`}</p>
       ${rows}
-      <button class="btn ghost" id="opCancel" style="width:100%;margin-top:8px">${again ? 'That&rsquo;s the lot' : 'Cancel'}</button>
+      ${again
+        // a fourteen-man squad scrolls on a phone and the way out was under it
+        ? '<div class="op-done"><button class="btn" id="opCancel" style="width:100%">That&rsquo;s the lot</button></div>'
+        : '<button class="btn ghost" id="opCancel" style="width:100%;margin-top:8px">Cancel</button>'}
     </div>`;
     // any external close (back button, overlay sweep) = cancel — never hang
     const origRemove = ov.remove.bind(ov);

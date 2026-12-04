@@ -1045,6 +1045,12 @@ input.auto-rank { -moz-appearance: textfield; appearance: textfield; }
   .hist-rcbtn { grid-column: 2; justify-self: start; margin-top: 2px; }
   .hist-rc { margin-left: 12px; }
 }
+/* the "who else could make way?" sheet keeps its way out in view while the
+   squad scrolls under it (the card's own 20px padding is pulled back in) */
+.op-done {
+  position: sticky; bottom: -20px; margin: 8px -20px -20px; padding: 10px 20px 20px;
+  background: var(--card); border-top: 1px solid var(--line);
+}
 /* ---------- the wire, one line a deal (Toby, 27 Nov 2026) ----------
    who · who in · who out · when, and a tap for the rest. Declared after
    .hist-row on purpose: the line borrows that class (the new-deal mark and

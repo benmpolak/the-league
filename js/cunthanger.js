@@ -27,7 +27,15 @@ window.Cunthanger = (() => {
   const RET = () => (typeof CUNTHANGER_RETURNS !== 'undefined' ? CUNTHANGER_RETURNS : ['soon']);
   const LETUS = () => (typeof CUNTHANGER_LETUS !== 'undefined' ? CUNTHANGER_LETUS : ['Do your own research.']);
 
+  /* `until` is the day an alert stops going out. The launch alert below ran
+     from 3 Sept 2026 and is long delivered — but "once per device" is once
+     per VISIT on a phone that opens links inside WhatsApp or has its storage
+     cleared, and it was still going off in December (Ian, 1 Dec 2026: "it's
+     still running that Cuntmedia pop up"). A new alert is a new entry here
+     with its own id and its own last day. */
   const TAKEOVER = {
+    id: 'launch-sept-2026',
+    until: '2026-10-01T00:00:00Z',
     tag: 'Emergency alert',
     head: 'This is a test of the Cunthanger Alert System.',
     lines: [
