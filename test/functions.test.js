@@ -249,6 +249,29 @@ const SB = 'the-league-sandbox';
       last && last.inCode === codeOf[last.inId] && last.outCode === codeOf[last.outId],
       JSON.stringify(last));
   }
+  /* ---------------- squad numbers: a released man hands his shirt back ----------------
+   * Ian, 1 Dec 2026: "You can only use a number once all season so even after
+   * you release them it doesn't free that number up." The desk checked every
+   * number the club had ever handed out. A departed man's entry is planted
+   * straight into the ledger here, which is exactly what a release leaves
+   * behind, so no squad has to change to prove it. */
+  {
+    const numsRef = db.ref(`v2/leagues/${LG}/public/shirtNums/3`);
+    const [mateA, mateB] = byPos(await squadOf(3), 'DF');
+    const departed = freeOf('DF')[0]; // nobody's player: stands in for a man since released
+    await numsRef.set({ [departed]: 5 });
+    const takeFreed = await T.mutate(LG, 'shirtNumSet', { pid: mateA, num: 5 }, tok3);
+    chk('a number last worn by a released man can be taken', !takeFreed.error, JSON.stringify(takeFreed.error));
+    const afterTake = (await numsRef.get()).val() || {};
+    chk('and the released man no longer holds it', afterTake[mateA] === 5 && afterTake[departed] == null, JSON.stringify(afterTake));
+    const clash = await T.mutate(LG, 'shirtNumSet', { pid: mateB, num: 5 }, tok3);
+    chk('a number worn by a man still at the club is still refused', clash.error?.status === 'FAILED_PRECONDITION', JSON.stringify(clash.error));
+    chk('a second number is handed out as before', !(await T.mutate(LG, 'shirtNumSet', { pid: mateB, num: 6 }, tok3)).error);
+    chk('a man who is not yours still cannot be numbered', (await T.mutate(LG, 'shirtNumSet', { pid: departed, num: 9 }, tok3)).error?.status === 'FAILED_PRECONDITION');
+    chk('handing a number back still works', !(await T.mutate(LG, 'shirtNumSet', { pid: mateB, num: null }, tok3)).error
+      && ((await numsRef.get()).val() || {})[mateB] == null);
+    await numsRef.remove(); // leave the ledger as the next section expects it
+  }
   // illegal shape server-rejected: a third GK
   const freeGK = freeOf('GK')[0];
   const badShape = await T.mutate(LG, 'troughSign', { inId: freeGK, outId: await dropMine(1, 'DF') }, tok1);
