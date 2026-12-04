@@ -5668,6 +5668,33 @@
         }
       },
       "at": "2026-12-04"
+    },
+    "1ek08lr": {
+      "file": "1ek08lr.mp3",
+      "voice": "kVBPcEMsUF1nsAO1oNWw",
+      "provider": "elevenlabs",
+      "profile": {
+        "model": "eleven_multilingual_v2",
+        "settings": {
+          "stability": 0.35,
+          "similarity_boost": 0.8,
+          "style": 0.65,
+          "use_speaker_boost": true
+        }
+      },
+      "at": "2026-12-04"
+    },
+    "rm4d3c": {
+      "file": "rm4d3c.mp3",
+      "voice": "RDLen3xJimHO2jSEf3qL",
+      "provider": "elevenlabs",
+      "profile": {
+        "model": "eleven_v3",
+        "settings": {
+          "stability": 0.5
+        }
+      },
+      "at": "2026-12-04"
     }
   },
   "tt-review-gw13": {
