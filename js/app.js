@@ -205,6 +205,42 @@ const transferGw = () => {
    projection. Neither of them knows the result. */
 let asOfGw = null;
 const asOfHides = i => asOfGw !== null && i != null && i >= asOfGw;
+/* ----- one draw of the page, one answer -----
+   Ian, 1 Dec 2026: "can take a while to move between pages". Measured on the
+   live league at phone speed, the Dashboard and Media took 2.9 seconds to
+   draw and the Table one. Nearly all of it was the same four questions —
+   who was in this side's eleven that week, who was on the bench, who came on,
+   what did they score — asked again from scratch thousands of times in one
+   draw (the Gazette alone rebuilds every past edition to see which lines it
+   has already used).
+
+   The answers cannot change while the page is being drawn: a draw is one
+   uninterrupted pass and nothing saves, syncs or taps in the middle of it.
+   So they are remembered for exactly that long and no longer. The memo
+   exists only inside render(), is thrown away when the draw ends (or throws),
+   and is keyed on the season wind-back, because a rebuilt deadline asks the
+   same question about a different world. Outside a draw — a tap, a save, a
+   waiver run, a test poking the functions directly — nothing is remembered
+   and every answer is worked out fresh, exactly as before. */
+let passMemo = null, passState = null;
+function passCached(kind, mid, gwIdx, compute, copy) {
+  if (!passMemo) return compute();
+  // a draw that swaps the whole state under itself starts again from nothing
+  if (passState !== state) { passMemo.clear(); passState = state; }
+  const key = `${kind}|${asOfGw}|${mid}|${gwIdx}`;
+  let v = passMemo.get(key);
+  if (v === undefined) { v = compute(); passMemo.set(key, v); }
+  // callers get their own copy: nobody can scribble on the remembered one
+  return copy ? copy(v) : v;
+}
+// run one uninterrupted piece of drawing with the memo open. Used by render()
+// and by the list redraws that happen without it (typing in the Trough search
+// redraws the table on every key). Nested calls share the outer memo.
+function inPass(fn) {
+  const mine = !passMemo;
+  if (mine) { passMemo = new Map(); passState = state; }
+  try { return fn(); } finally { if (mine) { passMemo = null; passState = null; } }
+}
 const gwIndexOfN = n => GAMEWEEKS.findIndex(g => g.n === n);
 function withAsOf(i, fn) {
   const prev = asOfGw;
@@ -1270,11 +1306,7 @@ const playerXp = p => {
 // duel heading and the win bar underneath it cannot disagree (r3ui pins that
 // they match, and caught it the moment forecast subs moved one and not the
 // other — Marc, 28 Aug 2026)
-const projectedGwScore = (mid, gwIdx) =>
-  Math.round(liveXI(mid, gwIdx).xi.reduce((t, pid) => {
-    const p = PLAYER_BY_ID[pid];
-    return t + playerXp(p) * startChance(p, gwIdx);
-  }, 0));
+const projectedGwScore = (mid, gwIdx) => Math.round(xiProjection(mid, gwIdx, false).exp);
 // waiver/deadline times shown in the reader's OWN timezone — a UK league does
 // the BST maths wrong when the app insists on UTC
 const fmtWhen = d => new Date(d).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
@@ -1409,10 +1441,10 @@ function newsAt(pid, gwIdx) {
 }
 // is the frozen news good for this round at all? (it began at GW2)
 const newsKnownAt = gwIdx => !!state.teamNews?.rounds?.[String(GAMEWEEKS[gwIdx]?.n)];
-function startChance(p, gwIdx) {
+// the ceiling on any man's afternoon: nought if the paperwork rules him out,
+// FPL's availability % if they have given one, otherwise no ceiling at all
+function availabilityCap(p, gwIdx) {
   if (!p) return 0;
-  // already on the pitch this week: no longer a question of selection
-  if (appearedInGw(p.id, gwIdx)) return 1;
   // wound back to a deadline: the flags that mattered were that week's
   const was = asOfHides(gwIdx) ? newsAt(p.id, gwIdx) : null;
   const status = was ? was.s : p.status;
@@ -1422,8 +1454,14 @@ function startChance(p, gwIdx) {
   // +null is 0 — read carelessly that is a 0% rating for the entire league,
   // and every projection on the site collapses to nothing
   const hasChance = chance !== null && chance !== undefined && chance !== '' && Number.isFinite(+chance);
-  const cap = hasChance ? Math.max(0, Math.min(100, +chance)) / 100 : 1;
-  if (!cap) return 0;
+  return hasChance ? Math.max(0, Math.min(100, +chance)) / 100 : 1;
+}
+function startChance(p, gwIdx) {
+  if (!p) return 0;
+  // already on the pitch this week: no longer a question of selection
+  if (appearedInGw(p.id, gwIdx)) return 1;
+  const cap = availabilityCap(p, gwIdx);
+  if (!cap) return 0; // injured, banned, gone — or the desk gives him no chance
   // our own record: gameweeks his club actually played, and whether he started
   let played = 0, started = 0;
   for (let i = 0; i < GAMEWEEKS.length; i++) {
@@ -1446,24 +1484,101 @@ function startChance(p, gwIdx) {
   if (scout != null) rate = scout;
   return Math.max(0, Math.min(1, rate * cap));
 }
-function teamOutlook(mid, i) {
+/* ----- will he get ON, never mind start? -----
+   The projection weighted every man by his chance of STARTING, and it has
+   read low in all thirteen rounds played: 28.5 a side projected against 35.1
+   scored (Ben Levy, 2 Dec 2026: "the predictor doesn't really work"; the
+   group chat the same night: "everyone predicting too low"). Two things it
+   never counted, both flagged as calibration debt under forecastSubs:
+
+     the cameo      a man left out of the eleven still comes on more often
+                    than not — 171 of the 283 non-starters in our elevens so
+                    far got on — and his points per appearance already
+                    include his short afternoons
+     the bench      when a starter does not get on at all, the auto-sub
+                    fields the next legal man on the bench. That shirt is
+                    never empty; the projection was scoring it as nought
+
+   Rebuilt blind for all thirteen rounds, the two together project 34.2 a
+   side against the 35.1 scored, and the average miss per side falls from 9.6
+   to 7.4. Picking the winner is a different matter and barely moves (36 of
+   78 called right, from 34): that is football.
+
+   CAMEO_SHARE is deliberately under the raw 60%: a cameo is worth less than
+   his average afternoon, and 0.4 is where thirteen rounds settle. */
+const CAMEO_SHARE = 0.4;
+function playChance(p, gwIdx) {
+  const sc = startChance(p, gwIdx);
+  // nought stays nought (forecastSubs reads it as "cannot play") and a man
+  // already on the pitch is already on the pitch
+  if (sc <= 0 || sc >= 1) return sc;
+  return sc + Math.max(0, availabilityCap(p, gwIdx) - sc) * CAMEO_SHARE;
+}
+/* What the bench is expected to add for the starters who may not get on.
+   `gaps` is [{ pid, miss }] — a starter and the chance he never appears. Each
+   is covered by the first man in the manager's own bench order who can take
+   his shirt inside the formation rules, exactly as the auto-sub would; a
+   bench man can only cover one shirt's worth, so what he has given to one
+   gap is not offered to the next. `live` false is the pre-kickoff reading:
+   nobody has played and every fixture is whole. */
+function benchCover(mid, i, xi, gaps, live) {
+  if (!gaps.length) return 0;
+  const gwN = GAMEWEEKS[i].n;
+  const bench = benchFor(mid, i).filter(p => !xi.includes(p.id)).map(p => {
+    const played = live && appearedInGw(p.id, i);
+    const frac = live ? playerFixtureState(p, gwN).frac : 1;
+    const pc = playChance(p, i);
+    return { p, left: 1, usable: played || (pc > 0 && frac > 0),
+      // banked if he has played; otherwise what he is expected to bring
+      worth: played ? gwPlayerPoints(p.id, i) : playerXp(p) * pc * frac };
+  }).filter(b => b.usable);
+  let add = 0;
+  for (const g of gaps) {
+    const idx = xi.indexOf(g.pid);
+    let miss = g.miss;
+    for (const b of bench) {
+      if (miss <= 1e-9) break;
+      if (b.left <= 1e-9) continue;
+      const trial = [...xi];
+      trial[idx] = b.p.id;
+      const c = xiCounts(trial);
+      if (!['GK', 'DF', 'MF', 'FW'].every(pos => c[pos] >= XI_RULES[pos][0] && c[pos] <= XI_RULES[pos][1])) continue;
+      const w = Math.min(miss, b.left);
+      add += w * b.worth;
+      b.left -= w;
+      miss -= w;
+    }
+  }
+  return add;
+}
+/* One projection for the heading and the bar, so they cannot disagree (r3ui
+   pins that they match). `live` true reads the round as it stands: banked
+   points, and only the share of each fixture still to come. */
+function xiProjection(mid, i, live) {
   const gwN = GAMEWEEKS[i].n;
   let exp = 0, varsum = 0, toPlay = 0;
   // liveXI, not effectiveXI: a sub that's already certain belongs in the
   // projection now, not at the final whistle (Marc, 23 Aug 2026)
-  for (const pid of liveXI(mid, i).xi) {
+  const xi = liveXI(mid, i).xi;
+  const gaps = [];
+  for (const pid of xi) {
     const p = PLAYER_BY_ID[pid];
-    const cur = gwPlayerPoints(pid, i);
-    const fs = playerFixtureState(p, gwN);
+    const cur = live ? gwPlayerPoints(pid, i) : 0;
+    const frac = live ? playerFixtureState(p, gwN).frac : 1;
     // what is still to come is worth his expected return TIMES his chance of
-    // being picked at all — a flagged man no longer projects a full afternoon
-    const sc = startChance(p, i);
+    // getting on at all — a flagged man no longer projects a full afternoon
+    const pc = playChance(p, i);
     const xp = playerXp(p);
-    exp += cur + xp * fs.frac * sc;
-    varsum += fs.frac * playerVariance(xp, sc);
-    if (fs.frac > 0) toPlay++;
+    exp += cur + xp * frac * pc;
+    varsum += frac * playerVariance(xp, pc);
+    if (frac > 0) toPlay++;
+    if (frac > 0 && pc < 1) gaps.push({ pid, miss: 1 - pc });
   }
+  exp += benchCover(mid, i, xi, gaps, live);
   return { exp, varsum, toPlay };
+}
+function teamOutlook(mid, i) {
+  return xiProjection(mid, i, true);
 }
 // Φ(z), Abramowitz–Stegun
 function normCdf(z) {
@@ -1488,6 +1603,16 @@ function matchOdds(a, b, i) {
   const sigma = Math.sqrt(A.varsum + B.varsum);
   const live = A.toPlay + B.toPlay > 0;
   if (sigma < 0.5) {
+    /* Ninety minutes on the clock is not the whistle. The share of a game
+       still to come runs out at 90, so through stoppage time the bar read a
+       flat 100-0 with a match still being played (Ben Levy, 2 Dec 2026: 0%
+       on the bar at 22:08, 35-32 to him at the whistle). Until every game
+       these two sides have a man in has actually finished, lean hard and
+       stop short of certain. */
+    if (whistleOutstanding(a, i) || whistleOutstanding(b, i)) {
+      if (Math.abs(diff) < 0.5) return { win: 0.1, draw: 0.8, loss: 0.1 };
+      return diff > 0 ? { win: 0.98, draw: 0.004, loss: 0.016 } : { win: 0.016, draw: 0.004, loss: 0.98 };
+    }
     // nobody left to play: the result is arithmetic, not chance
     if (Math.abs(diff) < 0.5) return { win: 0, draw: 1, loss: 0 };
     return diff > 0 ? { win: 1, draw: 0, loss: 0 } : { win: 0, draw: 0, loss: 1 };
@@ -1523,8 +1648,13 @@ function matchNeeds(a, b, i, pov = null) {
     .filter(p => p && playerFixtureState(p, gwN).frac > 0);
   // `current` stays the settlement number so it matches the scoreline above it;
   // `pending` is what the certain auto-subs will add at the final whistle
-  const left = { mid: a, current: gwManagerPoints(a, i), pending: pendingSubPoints(a, i), projected: Math.round(A.exp), remainingPlayers: remaining(a), toPlay: A.toPlay };
-  const right = { mid: b, current: gwManagerPoints(b, i), pending: pendingSubPoints(b, i), projected: Math.round(B.exp), remainingPlayers: remaining(b), toPlay: B.toPlay };
+  // `owed` is wider than `pending`: every bench point the projection is
+  // already counting, certain or not (see owedSubs)
+  const side = (mid, T) => {
+    const owedList = owedSubs(mid, i);
+    return { mid, current: gwManagerPoints(mid, i), pending: pendingSubPoints(mid, i), owed: owedList.reduce((t, s) => t + s.pts, 0), owedList, projected: Math.round(T.exp), remainingPlayers: remaining(mid), toPlay: T.toPlay };
+  };
+  const left = side(a, A), right = side(b, B);
   // speak to the pov manager if they're in this tie, about-them otherwise
   const P = pov === b ? right : pov === a ? left : left;
   const O = P === left ? right : left;
@@ -1546,6 +1676,13 @@ function matchNeeds(a, b, i, pov = null) {
     lines.push(margin > 0 ? `${neutral ? you + ' w' : 'W'}on by ${margin}.` : margin < 0 ? `${neutral ? you + ' l' : 'L'}ost by ${-margin}.` : 'Finished level.');
   } else {
     const pLeft = P.remainingPlayers, oLeft = O.remainingPlayers;
+    /* What each side needs is measured from where the scores WILL stand, not
+       from the settlement number. Ben Levy, 2 Dec 2026: 30-33 down, Vuskovic
+       sat on 5 on his bench for a Konsa who never got on, and this line told
+       him "Nobody left. This now requires an official-stat correction." He
+       won 35-32. With no bench points owed either way this is the same
+       number it always was. */
+    const margin = (P.current + P.owed) - (O.current + O.owed);
     if (margin === 0) {
       lines.push('All level. Next point takes the lead.');
       if (pLeft.length || oLeft.length) lines.push(`${you} have ${pLeft.length ? nameFew(pLeft) : 'nobody'} left; ${esc(teamName(O.mid))} ${oLeft.length ? nameFew(oLeft) : 'nobody'}.`);
@@ -1573,6 +1710,10 @@ function matchNeeds(a, b, i, pov = null) {
     if (P.pending) owed.push(`${neutral ? esc(teamName(P.mid)) : 'you'} ${P.pending > 0 ? '+' : ''}${P.pending}`);
     if (O.pending) owed.push(`${esc(teamName(O.mid))} ${O.pending > 0 ? '+' : ''}${O.pending}`);
     if (owed.length) lines.push(`Auto-subs still to be awarded — ${owed.join(', ')} at the final whistle.`);
+    // and the ones counted above that are not certain yet: say whose points
+    // they are, and what would undo them
+    const soft = [...P.owedList, ...O.owedList].filter(s => !s.certain && s.pts);
+    if (soft.length) lines.push(`Counted off the bench: ${soft.map(s => `${esc(PLAYER_BY_ID[s.in]?.name || 'a sub')}'s ${s.pts} for ${esc(PLAYER_BY_ID[s.out]?.name || 'his man')}`).join(', ')} — unless ${soft.length === 1 ? 'he gets' : 'they get'} on.`);
   }
   // the third result. A point apiece is worth saying out loud once it is a real
   // possibility rather than a rounding error (Marc, 24 Aug 2026: "if a draw is
@@ -2432,6 +2573,9 @@ function attendance(a, b, i) {
 
 /* ---------------- rosters (draft + transfers) ---------------- */
 function squadAt(mid, gwIdx) {
+  return passCached('sq', mid, gwIdx, () => squadAtNow(mid, gwIdx), v => [...v]);
+}
+function squadAtNow(mid, gwIdx) {
   const ids = new Set(state.draft.picks.filter(p => p.managerId === mid).map(p => p.playerId));
   for (const t of state.transfers) {
     if (t.managerId !== mid || t.gw > gwIdx) continue;
@@ -3540,6 +3684,9 @@ function lineupStamp(mid, gwIdx) {
   return `<span class="muted">XI set ${when}</span>${late ? ' <b style="color:#e05555" title="Edited after the deadline — the Committee has questions">AFTER KICK-OFF</b>' : ''}`;
 }
 function lineupFor(mid, gwIdx) {
+  return passCached('xi', mid, gwIdx, () => lineupForNow(mid, gwIdx), v => [...v]);
+}
+function lineupForNow(mid, gwIdx) {
   const squad = squadAt(mid, gwIdx);
   const squadIds = new Set(squad.map(p => p.id));
   const stored = state.lineups[mid] || {};
@@ -3636,6 +3783,9 @@ function appearedInGw(pid, gwIdx) {
 // the bench in priority order: stored order first (carried forward like lineups),
 // anyone unlisted appended by rating. Leftmost comes on first — Draft Fantasy style.
 function benchFor(mid, gwIdx) {
+  return passCached('bench', mid, gwIdx, () => benchForNow(mid, gwIdx), v => [...v]);
+}
+function benchForNow(mid, gwIdx) {
   const xi = new Set(lineupFor(mid, gwIdx));
   const squad = squadAt(mid, gwIdx).filter(p => !xi.has(p.id));
   const stored = state.benchOrders?.[mid] || {};
@@ -3655,6 +3805,9 @@ function setBenchOrder(mid, gwIdx, pids) {
 // auto-subs: starters who never played are replaced by bench players who did,
 // best-rated first, keeping the XI shape legal
 function effectiveXI(mid, gwIdx) {
+  return passCached('eff', mid, gwIdx, () => effectiveXINow(mid, gwIdx), v => ({ xi: [...v.xi], subs: v.subs.map(x => ({ ...x })) }));
+}
+function effectiveXINow(mid, gwIdx) {
   const xi = [...lineupFor(mid, gwIdx)];
   const ev = gwEvent(gwIdx);
   const anySynced = !!ev && Object.keys(ev.playerStats || {}).length > 0;
@@ -3710,6 +3863,27 @@ function clubRoundOver(p, gwN) {
   if (!p) return false;
   const fx = teamFixturesInGw(p.team, gwN);
   return fx.length > 0 && fx.every(fxOver);
+}
+/* Ninety minutes gone in every game his club has this week, whistled or not.
+   A man still on the bench at that point is not coming on in any sense the
+   projection should wait for, and FPL's whistle can trail the real one by
+   minutes (Ben Levy, 2 Dec 2026). PROJECTION ONLY, like forecastSubs: the
+   certain list (pendingSubs) and settlement still wait for the whistle. */
+function clubAtNinety(p, gwN) {
+  if (!p) return false;
+  const fx = teamFixturesInGw(p.team, gwN);
+  return fx.length > 0 && fx.every(f => fxOver(f) || (f.started && (f.minutes || 0) >= 90));
+}
+// a game one of his men is in has kicked off and has not been whistled
+function whistleOutstanding(mid, gwIdx) {
+  const gwN = GAMEWEEKS[gwIdx]?.n;
+  if (gwN == null) return false;
+  const ids = new Set([...lineupFor(mid, gwIdx), ...liveXI(mid, gwIdx).xi]);
+  for (const pid of ids) {
+    const p = PLAYER_BY_ID[pid];
+    if (p && teamFixturesInGw(p.team, gwN).some(f => f.started && !fxOver(f))) return true;
+  }
+  return false;
 }
 function pendingSubs(mid, gwIdx, base) {
   const gwN = GAMEWEEKS[gwIdx]?.n;
@@ -3795,7 +3969,7 @@ function forecastSubs(mid, gwIdx, base) {
   const cannotPlay = pid => {
     const p = PLAYER_BY_ID[pid];
     if (!p || appearedInGw(pid, gwIdx)) return false;
-    return clubRoundOver(p, gwN) || startChance(p, gwIdx) === 0;
+    return clubRoundOver(p, gwN) || clubAtNinety(p, gwN) || startChance(p, gwIdx) === 0;
   };
   // he can come on: he has ALREADY played (the surest sub there is — Toby,
   // 29 Aug, Amad ruled out with Munoz sat on 6 on the bench: "gone with
@@ -3837,6 +4011,16 @@ function liveXI(mid, gwIdx) {
     if (k >= 0) xi[k] = s.in;
   }
   return { xi, subs, forecast };
+}
+/* Every bench point the projection is already counting, one row a sub:
+   certain ones (pendingSubs) and the ones it can see coming where the man
+   coming on has ALREADY played. A forecast sub who has not kicked a ball has
+   nothing banked, so he is not here. */
+function owedSubs(mid, gwIdx) {
+  const lx = liveXI(mid, gwIdx);
+  const row = (s, certain) => ({ ...s, certain, pts: gwPlayerPoints(s.in, gwIdx) - gwPlayerPoints(s.out, gwIdx) });
+  return [...lx.subs.map(s => row(s, true)),
+    ...lx.forecast.filter(s => appearedInGw(s.in, gwIdx)).map(s => row(s, false))];
 }
 // what those certain subs will add to the score at the final whistle
 function pendingSubPoints(mid, gwIdx) {
@@ -3885,6 +4069,9 @@ function liveScoreHtml(mid, gwIdx) {
   return `${n} <span class="pend-pts" title="Auto-subs already certain — awarded at the final whistle of the last game">${add > 0 ? '+' : '&minus;'}${Math.abs(add)}</span>`;
 }
 function gwManagerPoints(mid, gwIdx) {
+  return passCached('pts', mid, gwIdx, () => gwManagerPointsNow(mid, gwIdx));
+}
+function gwManagerPointsNow(mid, gwIdx) {
   const xi = effectiveXI(mid, gwIdx).xi;
   let pts = xi.reduce((t, pid) => t + gwPlayerPoints(pid, gwIdx), 0);
   // the Lobus honours his people (ledger #1) — only if the Committee turns the bonus on
@@ -4095,6 +4282,9 @@ function roundBlown(i) {
   return ts.length > 0 && Date.now() >= Math.max(...ts) + SETTLE_GRACE_MS;
 }
 function gwStatus(i) {
+  return passCached('st', 0, i, () => gwStatusNow(i));
+}
+function gwStatusNow(i) {
   const ev = gwEvent(i);
   const synced = !!ev && Object.keys(ev.playerStats || {}).length > 0;
   if (synced && (ev.final || gwIsOver(i) || roundBlown(i))) return 'final';
@@ -5308,12 +5498,16 @@ function cunthangerTakeover() {
   if (!syncOn() || window.__autoConfirm) return;
   // a manager who asked for quiet media gets no government alert either
   if (quietMedia()) return;
-  const KEY = `${LS_NS}-ch-takeover`;
+  // an alert past its last day is over, on every device (see TAKEOVER.until)
+  const T = Cunthanger.TAKEOVER;
+  if (T.until && Date.now() > Date.parse(T.until)) return;
+  // the first alert keeps its original key, so nobody who has seen it sees it
+  // again; a later one is remembered under its own id
+  const KEY = !T.id || T.id === 'launch-sept-2026' ? `${LS_NS}-ch-takeover` : `${LS_NS}-ch-takeover-${T.id}`;
   try { if (localStorage.getItem(KEY)) return; } catch { return; }
   if (document.querySelector('.overlay')) return; // it will try again next render
   window._chAlertShown = true;
   try { localStorage.setItem(KEY, '1'); } catch {} // shown = seen, whichever way it is dismissed (sol P2-3)
-  const T = Cunthanger.TAKEOVER;
   const ov = document.createElement('div');
   ov.className = 'overlay ch-alert-ov';
   ov.innerHTML = `<div class="ch-alert" role="alertdialog" aria-label="Emergency alert">
@@ -5528,13 +5722,18 @@ function confirmSheet({ title, body = '', yes = 'Confirm', note = '', alt = '' }
    tapping Sign/Claim with nobody marked out opens this — pick the man who
    makes way and the deal carries straight on into the usual confirm. The
    old order (out first, then Sign) still works exactly as before. */
-function chooseOutSheet(mid, inP, waiv, squadNow = null) {
+/* `again` is the second and later asks for the SAME man in (Ian, 1 Dec 2026:
+   "adding players to waivers particularly if it's the same player a few times
+   for different players in your squad can be a bit clunky"). Same sheet, same
+   rules; it says what it is for and its way out reads as finished rather than
+   cancelled, because the earlier lines are already lodged. */
+function chooseOutSheet(mid, inP, waiv, squadNow = null, again = false) {
   const tgw = transferGw();
   // the basket asks against the squad its earlier lines leave behind
   const squad = squadNow || squadAt(mid, tgw);
   const claimed = new Set(myClaims(mid).map(c => `${c.in}:${c.out}`));
   const legalFor = p => squadShapeOk([...squad.filter(x => x.id !== p.id), inP]);
-  if (window.__autoConfirm) { const f = squad.find(p => legalFor(p) && !(waiv && claimed.has(`${inP.id}:${p.id}`))); return Promise.resolve(f ? f.id : null); }
+  if (window.__autoConfirm) { if (again) return Promise.resolve(null); const f = squad.find(p => legalFor(p) && !(waiv && claimed.has(`${inP.id}:${p.id}`))); return Promise.resolve(f ? f.id : null); }
   return new Promise(resolve => {
     const ov = document.createElement('div');
     ov.className = 'overlay';
@@ -5547,10 +5746,13 @@ function chooseOutSheet(mid, inP, waiv, squadNow = null) {
       return `<button class="btn ghost small ${ok ? '' : 'dim'}" data-outpick="${p.id}" ${ok ? '' : `data-why="${esc(why)}" title="${esc(why)}"`} style="display:flex;align-items:center;gap:8px;width:100%;text-align:left;margin-bottom:6px"><span class="pos-badge pos-${p.pos}">${p.pos}</span> <b>${esc(p.name)}</b> <span class="muted" style="font-size:11px">${esc(p.club)}</span>${ok ? '' : `<span class="muted out-why" style="font-size:11px;margin-left:auto;text-align:right">${esc(why)}</span>`}</button>`;
     }).join('');
     ov.innerHTML = `<div class="card" style="max-width:420px;width:94%;max-height:80vh;overflow-y:auto">
-      <h2 style="margin-bottom:6px">${waiv ? 'Claim' : 'Sign'} ${esc(inP.name)} &mdash; who makes way?</h2>
-      <p class="muted" style="font-size:12px;margin-bottom:10px">${waiv ? 'Pick the man your claim would let go.' : `Pick the man who goes to waivers when ${esc(inP.name)} comes in.`}</p>
+      <h2 style="margin-bottom:6px">${again ? `${esc(inP.name)} again &mdash; who else could make way?` : `${waiv ? 'Claim' : 'Sign'} ${esc(inP.name)} &mdash; who makes way?`}</h2>
+      <p class="muted" style="font-size:12px;margin-bottom:10px">${again ? 'Each man you pick is another request on the end of your waiver list, in the order you pick them. Only one can land.' : waiv ? 'Pick the man your claim would let go.' : `Pick the man who goes to waivers when ${esc(inP.name)} comes in.`}</p>
       ${rows}
-      <button class="btn ghost" id="opCancel" style="width:100%;margin-top:8px">Cancel</button>
+      ${again
+        // a fourteen-man squad scrolls on a phone and the way out was under it
+        ? '<div class="op-done"><button class="btn" id="opCancel" style="width:100%">That&rsquo;s the lot</button></div>'
+        : '<button class="btn ghost" id="opCancel" style="width:100%;margin-top:8px">Cancel</button>'}
     </div>`;
     // any external close (back button, overlay sweep) = cancel — never hang
     const origRemove = ov.remove.bind(ov);
@@ -5721,9 +5923,14 @@ const SETUP_NAV = new Set(['draft', 'club', 'directory', 'rules', 'settings']);
 
 let lastRenderedView = null;
 function render() {
+  // remember line-ups and scores for this draw only (see passCached)
+  return inPass(renderPass);
+}
+function renderPass() {
   _chCache = null; // Cunthanger rebuilds its timeline once per pass
   applyMock(); // sandbox Simulation Chamber overlay — no-op everywhere else
   applyLiveStats(); // real-league live-match fast lane — no-op everywhere else
+  if (passMemo) passMemo.clear(); // the two overlays above may have moved the scores
   // the standing acting-as pen dies the moment the Chairman leaves the
   // Transfers page (sol test-night P2 — covers navigation, phase flips,
   // resets; hubActor additionally re-checks role and roster every call)
@@ -7509,7 +7716,9 @@ let statWindow = null;                 // null | { n } | { from, to } in GW NUMB
 function withStatWindow(w, fn) {
   const prev = statWindow;
   statWindow = w;
-  try { return fn(); } finally { statWindow = prev; }
+  // every player table is drawn through here, and sorting one asks for each
+  // man's numbers thousands of times: one pass, one memo (see passCached)
+  try { return inPass(fn); } finally { statWindow = prev; }
 }
 // rounds with stats on the board, oldest first. The round in play counts: this
 // is the scouting desk, where what happened on Saturday is the point.
@@ -7590,7 +7799,10 @@ function metricsFor(p) {
   // a window of "the last three" means different rounds once the calendar
   // rolls: the stat count alone is unchanged at that moment, and a cache
   // without it would keep serving the old round's numbers
-  const key = (live ? 'live:' + Object.values(state.matchStats).reduce((t, ev) => t + Object.keys(ev.playerStats || {}).length, 0) : 'pre') + ':fx' + (state.fixtures?.length || 0) + ':gw' + currentGwIndex()
+  // counting every stat row is the dear part of this key, and a sort asks
+  // for it per comparison: count once a pass
+  const statRows = live ? passCached('statrows', 0, 0, () => Object.values(state.matchStats).reduce((t, ev) => t + Object.keys(ev.playerStats || {}).length, 0)) : 0;
+  const key = (live ? 'live:' + statRows : 'pre') + ':fx' + (state.fixtures?.length || 0) + ':gw' + currentGwIndex()
     // ...and the window, or every surface would serve whichever one drew first
     + ':w' + (statWindow ? (statWindow.n ? 'n' + statWindow.n : `${statWindow.from}-${statWindow.to}`) : 'all');
   if (_metricsKey !== key) { _metricsCache = new Map(); _metricsKey = key; }
@@ -9853,6 +10065,10 @@ function viewTransfers() {
     const kindOf = t => t.trade ? 'trade' : t.waiver ? 'waiver' : t.windowDraft ? 'window' : 'trough';
     const marks = { trade: '&#8644;', waiver: 'W', window: '&#9638;', trough: '+' };
     const hf = transfersView.histKind || '';
+    // one line a deal unless he asks for the cards; which lines he has opened
+    // is kept so a live refresh does not shut them in his face
+    const histFull = !!transfersView.histFull;
+    const histOpen = transfersView.histOpen || (transfersView.histOpen = {});
     const all = [...state.transfers].reverse();
     /* One trade, one line (Marc, 12 Sept 2026: "the commentary only needs to
        appear once here"). A trade writes a record for EACH side, so the wire
@@ -9915,7 +10131,9 @@ function viewTransfers() {
             <span class="business-label business-label-in">&#8593; IN</span> ${pbit(PLAYER_BY_ID[t.inId], 'hist-in')}
             <span class="business-label business-label-out">&#8595; OUT</span> ${pbit(PLAYER_BY_ID[t.outId], 'hist-out')}
           </div>`;
-      return `<div class="hist-row${newRow(t.t)}">
+      // the card as it has always been: the Full cards switch shows every
+      // deal this way, exactly as before
+      if (histFull) return `<div class="hist-row${newRow(t.t)}">
       <span class="business-mark business-${kindOf(t)}" aria-hidden="true">${marks[kindOf(t)]}</span>
       <div class="hist-main">
         <div class="business-who">${head} <span class="tag">${kindOf(t)}</span>${newWord(t.t)}${t.t ? ` <span class="muted hist-when">${fmtStamp(t.t)}</span>` : ''}</div>
@@ -9923,6 +10141,38 @@ function viewTransfers() {
       </div>
       <button class="btn ghost small hist-rcbtn" data-rc="${key}">Report card <span aria-hidden="true">&#9662;</span></button>
     </div><div class="rc-slot hist-rc" data-rcslot="${key}" style="display:none"></div>`;
+      /* One line a deal (Toby, 27 Nov 2026, passing on the rabble: "hard to
+         keep up with all the trades and waivers. Not as easy as the last
+         site". Marc, the same afternoon: it is in three places already. Both
+         right — it was all here, three deals to a phone screen, and a week of
+         26 moves was nine screens of thumb). The line says who, who in, who
+         out and when; a tap opens the rest — positions, clubs, the squad
+         link, the terms and the report card. Nothing has left the page. */
+      const nm = p => p ? esc(playerDisplayName(p)) : '&mdash;';
+      const who = (sides.length ? sides : [t.managerId])
+        .map(mid => `<span class="hl-team">${kitSvg(mid, 15)} <b>${esc(teamName(mid))}</b></span>`)
+        .join('<span class="hl-swap" aria-hidden="true">&#8644;</span>');
+      const deal = sides.length
+        ? sides.map(mid => `<span class="hl-in">${recs.filter(r => r.managerId === mid).map(r => nm(PLAYER_BY_ID[r.inId])).join(', ')}</span>`).join('<span class="hl-for">for</span>')
+        : `<span class="hl-in"><i aria-hidden="true">&#8593;</i><span class="sr-only">in </span>${nm(PLAYER_BY_ID[t.inId])}</span><span class="hl-out"><i aria-hidden="true">&#8595;</i><span class="sr-only">out </span>${nm(PLAYER_BY_ID[t.outId])}</span>`;
+      // which lines are open is remembered by the deal itself, not the ledger
+      // number: demo and legacy ledgers do not number their moves uniquely
+      const dkey = recs.length > 1 ? key : `m-${t.managerId}-${t.inId}-${t.outId}-${t.gw}`;
+      return `<details class="hist-d" data-histd="${dkey}"${histOpen[dkey] ? ' open' : ''}>
+      <summary class="hist-row hist-line${newRow(t.t)}">
+        <span class="business-mark business-${kindOf(t)}" title="${kindOf(t)}" aria-hidden="true">${marks[kindOf(t)]}</span>
+        <span class="hl-who">${who}${newWord(t.t)}</span>
+        <span class="hl-deal">${deal}</span>
+        ${t.t ? `<span class="muted hist-when">${fmtStamp(t.t)}</span>` : '<span></span>'}
+        <span class="hl-chev" aria-hidden="true">&#9662;</span>
+      </summary>
+      <div class="hist-body">
+        ${flow}
+        <div class="hist-acts"><span class="tag">${kindOf(t)}</span> ${(sides.length ? sides : [t.managerId]).map(teamBtn).join(' ')}
+          <button class="btn ghost small hist-rcbtn" data-rc="${key}">Report card <span aria-hidden="true">&#9662;</span></button></div>
+      </div>
+      <div class="rc-slot hist-rc" data-rcslot="${key}" style="display:none"></div>
+    </details>`;
     };
     const sectionHtml = s => `<div class="hist-gw"><b>Gameweek ${GAMEWEEKS[s.gw].n}</b> ${s.rows.length} ${s.rows.length === 1 ? 'move' : 'moves'}</div>${s.rows.map(rowHtml).join('')}`;
     const fbtn = (k, label) => `<button class="btn small ${hf === k ? '' : 'ghost'}" data-histkind="${k}">${label}${counts[k] || (!k && all.length) ? ` <span class="hist-count">${k ? counts[k] : all.length}</span>` : ''}</button>`;
@@ -9952,7 +10202,8 @@ function viewTransfers() {
         <div><span class="business-kicker">The Transfer Wire</span><h2>Every move, on the record</h2></div>
         <span class="muted">${newDealsHeading()}THE FULL LEDGER &middot; NOBODY FORGETS</span>
       </div>
-      <div class="hist-filters">${fbtn('', 'All')}${fbtn('trough', 'Trough')}${fbtn('waiver', 'Waivers')}${fbtn('trade', 'Trades')}${fbtn('window', 'Window')}</div>
+      <div class="hist-filters">${fbtn('', 'All')}${fbtn('trough', 'Trough')}${fbtn('waiver', 'Waivers')}${fbtn('trade', 'Trades')}${fbtn('window', 'Window')}
+        <button class="btn ghost small hist-density" data-histfull="${histFull ? '' : '1'}" title="${histFull ? 'One line a deal — tap a line for the rest' : 'Every deal opened out, as it used to be'}">${histFull ? 'One line each' : 'Full cards'}</button></div>
       ${pg ? pg.secs.map(sectionHtml).join('') : '<p class="muted" style="margin-top:12px">Nothing yet. Cowards.</p>'}${pager}</div>`;
   }
   // order — a proper table + wire-style history, not bare text (Ben, 14 Aug)
@@ -10151,10 +10402,14 @@ function bindTransfers() {
   if (trOut) trOut.onchange = () => { transfersView.out = +trOut.value || null; render(); };
   document.querySelectorAll('[data-histkind]').forEach(b => b.onclick = () => { transfersView.histKind = b.dataset.histkind; transfersView.histPage = 0; render(); });
   document.querySelectorAll('[data-histpage]').forEach(b => b.onclick = () => { transfersView.histPage = Math.max(0, +b.dataset.histpage); render(); });
+  document.querySelectorAll('[data-histfull]').forEach(b => b.onclick = () => { transfersView.histFull = !!b.dataset.histfull; render(); });
+  document.querySelectorAll('[data-histd]').forEach(d => d.ontoggle = () => { (transfersView.histOpen = transfersView.histOpen || {})[d.dataset.histd] = d.open; });
   // ledger team names open that club's squad (Ben, 10 Aug) — same jump as the report-card overlay
   document.querySelectorAll('[data-histteam]').forEach(b => b.onclick = () => { state.view = 'team'; teamView.mid = +b.dataset.histteam; save(); render(); });
   document.querySelectorAll('[data-rc]').forEach(b => b.onclick = () => {
-    const slot = document.querySelector(`[data-rcslot="${b.dataset.rc}"]`);
+    // the slot under THIS deal first: demo and legacy ledgers do not number
+    // their moves uniquely, and the first slot with the key is not always his
+    const slot = b.closest('.hist-d')?.querySelector('[data-rcslot]') || document.querySelector(`[data-rcslot="${b.dataset.rc}"]`);
     if (!slot) return;
     if (slot.style.display === 'none') {
       // the key is either a collapsed trade ("tr-<id>") or one move's ledger
@@ -10568,19 +10823,40 @@ function bindTransfers() {
              Toby, 2 Sept 2026.) */
           const bad = deadClaim({ in: inId, out: outId }, mid);
           if (bad) { toast(bad); return; }
-          if (!await confirmSheet({
+          /* The other ladder: the same man IN against several of your own
+             (Ian, 1 Dec 2026). It used to be back to the pitch, mark another
+             man, find the player again, Claim, Lodge — once per line. `alt`
+             lodges this line and then asks who else could make way.
+             The man going out stays marked: a claim moves nobody (Marc, 13 Oct
+             2026 — a ladder with the same player out meant re-marking him). */
+          const go = await confirmSheet({
             title: 'Lodge this claim?',
             body: dealRows([outP], [inP]),
             yes: 'Lodge claim',
             note: 'Resolves when waivers are processed. You can withdraw or reorder it from the Waiver list tab until then.',
-          })) return;
-          // the man going out stays marked: a claim moves nobody (Marc, 13 Oct
-          // 2026 — a ladder with the same player out meant re-marking him)
-          const saved = await setClaims(mid, [...myClaims(mid), { in: inId, out: outId }]);
-          if (!saved.ok) { claimFailedSheet(inP, outP, saved.why); return; }
-          // a line, not a sheet (Ben, 15 Oct 2026): a ladder of claims was a
-          // sheet to dismiss per line. Still only once the league has it.
-          toast(`Saved with the league: ${inP.name} for ${outP.name}, #${myClaims(mid).length} on your list. Runs ${fmtWhen(nextLiveWaiverRun())}.${saved.dropped ? ` ${saved.dropped}` : ''}`, saved.dropped ? 7000 : 2600);
+            alt: 'Lodge it, and claim him for someone else too',
+          });
+          if (!go) return;
+          const lodge = async oId => {
+            const outP = PLAYER_BY_ID[oId];
+            const saved = await setClaims(mid, [...myClaims(mid), { in: inId, out: oId }]);
+            if (!saved.ok) { claimFailedSheet(inP, outP, saved.why); return false; }
+            // a line, not a sheet (Ben, 15 Oct 2026): a ladder of claims was a
+            // sheet to dismiss per line. Still only once the league has it.
+            toast(`Saved with the league: ${inP.name} for ${outP.name}, #${myClaims(mid).length} on your list. Runs ${fmtWhen(nextLiveWaiverRun())}.${saved.dropped ? ` ${saved.dropped}` : ''}`, saved.dropped ? 7000 : 2600);
+            return true;
+          };
+          if (!await lodge(outId)) return;
+          // one tap a line from here: the sheet comes back for the same man
+          // until he says that is the lot. Every line asks the desk's own
+          // questions first, exactly as the first one did.
+          while (go === 'alt') {
+            const nxt = await chooseOutSheet(mid, inP, true, null, true);
+            if (nxt == null) break;
+            const no = deadClaim({ in: inId, out: nxt }, mid);
+            if (no) { toast(no); continue; }
+            if (!await lodge(nxt)) break;
+          }
           return;
         }
         const tgw = transferGw();
@@ -11341,7 +11617,12 @@ const progMasthead = (edition, gwN) => `<div class="prog-plate">
   <div class="prog-date"><span>${edition}</span><span>${gwN != null ? `Gameweek ${gwN}` : 'Season 2026/27'}</span><span>Est. 2015</span></div>
 </div>`;
 // what's on today's front step: {edition, gwN, article} or null
+// the Dashboard asks for today's paper twice in one draw (the card, and the
+// unread badge) and each asking wrote the whole edition: once is enough
 function progTodays() {
+  return passCached('paper', 0, 0, () => progTodaysNow() || null, v => v && { ...v }) || undefined;
+}
+function progTodaysNow() {
   if (typeof GazetteBreak !== 'undefined' && GazetteBreak.live()) return GazetteBreak.edition();
   const cur = currentGwIndex();
   const pick = (arr, seed) => arr[seed % arr.length];

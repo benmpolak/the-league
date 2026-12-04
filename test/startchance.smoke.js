@@ -146,7 +146,10 @@ let pass = 0, fail = 0;
       // points — his own start chance already discounted him — so the drop is
       // exactly what he was contributing, and nothing else moves.
       const victim = PLAYER_BY_ID[xi[5]];
-      const was = playerXp(victim) * startChance(victim, GW);
+      // playChance, not startChance: since 4 Dec 2026 the projection weights a
+      // man by his chance of getting ON, cameo included (Ben Levy and the
+      // group chat, 2 Dec: the projections had read low all season)
+      const was = playerXp(victim) * playChance(victim, GW);
       t('an unflagged man is discounted before he is ruled out at all',
         was > 0 && was < playerXp(victim),
         `carrying ${was.toFixed(2)} of a possible ${playerXp(victim).toFixed(2)}`);
@@ -159,10 +162,21 @@ let pass = 0, fail = 0;
       // replacement available `gained` is 0 and this is the old assertion.
       const rep = forecastSubs(mid, GW).find(x => x.out === victim.id);
       const inc = rep && PLAYER_BY_ID[rep.in];
-      const gained = inc ? playerXp(inc) * startChance(inc, GW) : 0;
+      const gained = inc ? playerXp(inc) * playChance(inc, GW) : 0;
       const after = teamOutlook(mid, GW).exp;
-      t('ruling a man out costs what he carried, less whatever comes on for him',
-        near(before - after, was - gained, 0.02),
+      /* This used to pin the drop at exactly (what he carried) - (what the
+         replacement brings). That sum was only exact while the bench counted
+         for nothing until a man was ruled out. The bench now covers every
+         starter who might not get on, so promoting the first bench man also
+         thins the cover behind the other ten, and the exact figure depends on
+         who is left. What must still hold is the point of the original: he
+         costs no more than he was carrying, and the side is not scored a man
+         short when somebody can come on for him. */
+      t('ruling a man out costs no more than he was carrying',
+        before - after <= was + 0.02,
+        `dropped ${(before - after).toFixed(2)}; he carried ${was.toFixed(2)}`);
+      t('and the side is not scored a man short: whoever comes on for him is counted',
+        inc ? (gained > 0 && before - after < was - 0.01) : near(before - after, was, 0.02),
         `dropped ${(before - after).toFixed(2)}; he carried ${was.toFixed(2)}, `
         + `${inc ? `${inc.name} brings ${gained.toFixed(2)}` : 'nobody could replace him'}`);
       // It can rise, and rightly: if the bench man out-projects the starter he

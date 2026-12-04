@@ -1508,10 +1508,22 @@ ACTIONS.shirtNumSet = async ({ league, a, data, state, eng }) => {
   const pid = Number(data.pid), num = data.num == null ? null : Number(data.num);
   // transferGw, not the played round: fresh waiver signings must be
   // numberable the moment they land (Ian, 25 Aug)
-  if (!eng.squadAt(state, mid, eng.transferGw(state)).some(p => p.id === pid)) throw new HttpsError('failed-precondition', 'not your player');
+  const squadIds = new Set(eng.squadAt(state, mid, eng.transferGw(state)).map(p => p.id));
+  if (!squadIds.has(pid)) throw new HttpsError('failed-precondition', 'not your player');
   if (num != null && (!Number.isInteger(num) || num < 1 || num > 99)) throw new HttpsError('invalid-argument', 'numbers run 1-99');
-  if (num != null && Object.entries(state.shirtNums[mid] || {}).some(([p, n]) => +p !== pid && n === num)) throw new HttpsError('failed-precondition', 'number taken');
-  await db().ref(`${leagueBase(league)}/public/shirtNums/${mid}/${pid}`).set(num);
+  /* A number belongs to a man only while he is at the club. Ian, 1 Dec 2026:
+     "You can only use a number once all season so even after you release
+     them it doesn't free that number up." The clash check read every number
+     the club had ever handed out, so a released man kept his shirt for good.
+     (The app has checked the squad as it stands since 25 Aug; the desk had
+     not been told.) Only a man still in the squad can hold a number against
+     a team-mate, and a departed man's claim on it is struck in the same
+     write, so he cannot bring a duplicate back with him if he is re-signed. */
+  const holders = Object.entries(state.shirtNums[mid] || {}).filter(([p, n]) => +p !== pid && n === num);
+  if (num != null && holders.some(([p]) => squadIds.has(+p))) throw new HttpsError('failed-precondition', 'number taken');
+  const write = { [pid]: num };
+  if (num != null) for (const [p] of holders) write[p] = null;
+  await db().ref(`${leagueBase(league)}/public/shirtNums/${mid}`).update(write);
   return { ok: true };
 };
 
