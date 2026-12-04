@@ -1270,11 +1270,7 @@ const playerXp = p => {
 // duel heading and the win bar underneath it cannot disagree (r3ui pins that
 // they match, and caught it the moment forecast subs moved one and not the
 // other — Marc, 28 Aug 2026)
-const projectedGwScore = (mid, gwIdx) =>
-  Math.round(liveXI(mid, gwIdx).xi.reduce((t, pid) => {
-    const p = PLAYER_BY_ID[pid];
-    return t + playerXp(p) * startChance(p, gwIdx);
-  }, 0));
+const projectedGwScore = (mid, gwIdx) => Math.round(xiProjection(mid, gwIdx, false).exp);
 // waiver/deadline times shown in the reader's OWN timezone — a UK league does
 // the BST maths wrong when the app insists on UTC
 const fmtWhen = d => new Date(d).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
@@ -1409,10 +1405,10 @@ function newsAt(pid, gwIdx) {
 }
 // is the frozen news good for this round at all? (it began at GW2)
 const newsKnownAt = gwIdx => !!state.teamNews?.rounds?.[String(GAMEWEEKS[gwIdx]?.n)];
-function startChance(p, gwIdx) {
+// the ceiling on any man's afternoon: nought if the paperwork rules him out,
+// FPL's availability % if they have given one, otherwise no ceiling at all
+function availabilityCap(p, gwIdx) {
   if (!p) return 0;
-  // already on the pitch this week: no longer a question of selection
-  if (appearedInGw(p.id, gwIdx)) return 1;
   // wound back to a deadline: the flags that mattered were that week's
   const was = asOfHides(gwIdx) ? newsAt(p.id, gwIdx) : null;
   const status = was ? was.s : p.status;
@@ -1422,8 +1418,14 @@ function startChance(p, gwIdx) {
   // +null is 0 — read carelessly that is a 0% rating for the entire league,
   // and every projection on the site collapses to nothing
   const hasChance = chance !== null && chance !== undefined && chance !== '' && Number.isFinite(+chance);
-  const cap = hasChance ? Math.max(0, Math.min(100, +chance)) / 100 : 1;
-  if (!cap) return 0;
+  return hasChance ? Math.max(0, Math.min(100, +chance)) / 100 : 1;
+}
+function startChance(p, gwIdx) {
+  if (!p) return 0;
+  // already on the pitch this week: no longer a question of selection
+  if (appearedInGw(p.id, gwIdx)) return 1;
+  const cap = availabilityCap(p, gwIdx);
+  if (!cap) return 0; // injured, banned, gone — or the desk gives him no chance
   // our own record: gameweeks his club actually played, and whether he started
   let played = 0, started = 0;
   for (let i = 0; i < GAMEWEEKS.length; i++) {
@@ -1446,24 +1448,101 @@ function startChance(p, gwIdx) {
   if (scout != null) rate = scout;
   return Math.max(0, Math.min(1, rate * cap));
 }
-function teamOutlook(mid, i) {
+/* ----- will he get ON, never mind start? -----
+   The projection weighted every man by his chance of STARTING, and it has
+   read low in all thirteen rounds played: 28.5 a side projected against 35.1
+   scored (Ben Levy, 2 Dec 2026: "the predictor doesn't really work"; the
+   group chat the same night: "everyone predicting too low"). Two things it
+   never counted, both flagged as calibration debt under forecastSubs:
+
+     the cameo      a man left out of the eleven still comes on more often
+                    than not — 171 of the 283 non-starters in our elevens so
+                    far got on — and his points per appearance already
+                    include his short afternoons
+     the bench      when a starter does not get on at all, the auto-sub
+                    fields the next legal man on the bench. That shirt is
+                    never empty; the projection was scoring it as nought
+
+   Rebuilt blind for all thirteen rounds, the two together project 34.3 a
+   side against the 35.1 scored, and the average miss per side falls from 9.6
+   to 7.3. Picking the winner is a different matter and barely moves: that
+   is football.
+
+   CAMEO_SHARE is deliberately under the raw 60%: a cameo is worth less than
+   his average afternoon, and 0.4 is where thirteen rounds settle. */
+const CAMEO_SHARE = 0.4;
+function playChance(p, gwIdx) {
+  const sc = startChance(p, gwIdx);
+  // nought stays nought (forecastSubs reads it as "cannot play") and a man
+  // already on the pitch is already on the pitch
+  if (sc <= 0 || sc >= 1) return sc;
+  return sc + Math.max(0, availabilityCap(p, gwIdx) - sc) * CAMEO_SHARE;
+}
+/* What the bench is expected to add for the starters who may not get on.
+   `gaps` is [{ pid, miss }] — a starter and the chance he never appears. Each
+   is covered by the first man in the manager's own bench order who can take
+   his shirt inside the formation rules, exactly as the auto-sub would; a
+   bench man can only cover one shirt's worth, so what he has given to one
+   gap is not offered to the next. `live` false is the pre-kickoff reading:
+   nobody has played and every fixture is whole. */
+function benchCover(mid, i, xi, gaps, live) {
+  if (!gaps.length) return 0;
+  const gwN = GAMEWEEKS[i].n;
+  const bench = benchFor(mid, i).filter(p => !xi.includes(p.id)).map(p => {
+    const played = live && appearedInGw(p.id, i);
+    const frac = live ? playerFixtureState(p, gwN).frac : 1;
+    const pc = playChance(p, i);
+    return { p, left: 1, usable: played || (pc > 0 && frac > 0),
+      // banked if he has played; otherwise what he is expected to bring
+      worth: played ? gwPlayerPoints(p.id, i) : playerXp(p) * pc * frac };
+  }).filter(b => b.usable);
+  let add = 0;
+  for (const g of gaps) {
+    const idx = xi.indexOf(g.pid);
+    let miss = g.miss;
+    for (const b of bench) {
+      if (miss <= 1e-9) break;
+      if (b.left <= 1e-9) continue;
+      const trial = [...xi];
+      trial[idx] = b.p.id;
+      const c = xiCounts(trial);
+      if (!['GK', 'DF', 'MF', 'FW'].every(pos => c[pos] >= XI_RULES[pos][0] && c[pos] <= XI_RULES[pos][1])) continue;
+      const w = Math.min(miss, b.left);
+      add += w * b.worth;
+      b.left -= w;
+      miss -= w;
+    }
+  }
+  return add;
+}
+/* One projection for the heading and the bar, so they cannot disagree (r3ui
+   pins that they match). `live` true reads the round as it stands: banked
+   points, and only the share of each fixture still to come. */
+function xiProjection(mid, i, live) {
   const gwN = GAMEWEEKS[i].n;
   let exp = 0, varsum = 0, toPlay = 0;
   // liveXI, not effectiveXI: a sub that's already certain belongs in the
   // projection now, not at the final whistle (Marc, 23 Aug 2026)
-  for (const pid of liveXI(mid, i).xi) {
+  const xi = liveXI(mid, i).xi;
+  const gaps = [];
+  for (const pid of xi) {
     const p = PLAYER_BY_ID[pid];
-    const cur = gwPlayerPoints(pid, i);
-    const fs = playerFixtureState(p, gwN);
+    const cur = live ? gwPlayerPoints(pid, i) : 0;
+    const frac = live ? playerFixtureState(p, gwN).frac : 1;
     // what is still to come is worth his expected return TIMES his chance of
-    // being picked at all — a flagged man no longer projects a full afternoon
-    const sc = startChance(p, i);
+    // getting on at all — a flagged man no longer projects a full afternoon
+    const pc = playChance(p, i);
     const xp = playerXp(p);
-    exp += cur + xp * fs.frac * sc;
-    varsum += fs.frac * playerVariance(xp, sc);
-    if (fs.frac > 0) toPlay++;
+    exp += cur + xp * frac * pc;
+    varsum += frac * playerVariance(xp, pc);
+    if (frac > 0) toPlay++;
+    if (frac > 0 && pc < 1) gaps.push({ pid, miss: 1 - pc });
   }
+  exp += benchCover(mid, i, xi, gaps, live);
   return { exp, varsum, toPlay };
+}
+function teamOutlook(mid, i) {
+  return xiProjection(mid, i, true);
 }
 // Φ(z), Abramowitz–Stegun
 function normCdf(z) {
