@@ -1488,6 +1488,16 @@ function matchOdds(a, b, i) {
   const sigma = Math.sqrt(A.varsum + B.varsum);
   const live = A.toPlay + B.toPlay > 0;
   if (sigma < 0.5) {
+    /* Ninety minutes on the clock is not the whistle. The share of a game
+       still to come runs out at 90, so through stoppage time the bar read a
+       flat 100-0 with a match still being played (Ben Levy, 2 Dec 2026: 0%
+       on the bar at 22:08, 35-32 to him at the whistle). Until every game
+       these two sides have a man in has actually finished, lean hard and
+       stop short of certain. */
+    if (whistleOutstanding(a, i) || whistleOutstanding(b, i)) {
+      if (Math.abs(diff) < 0.5) return { win: 0.1, draw: 0.8, loss: 0.1 };
+      return diff > 0 ? { win: 0.98, draw: 0.004, loss: 0.016 } : { win: 0.016, draw: 0.004, loss: 0.98 };
+    }
     // nobody left to play: the result is arithmetic, not chance
     if (Math.abs(diff) < 0.5) return { win: 0, draw: 1, loss: 0 };
     return diff > 0 ? { win: 1, draw: 0, loss: 0 } : { win: 0, draw: 0, loss: 1 };
@@ -1523,8 +1533,13 @@ function matchNeeds(a, b, i, pov = null) {
     .filter(p => p && playerFixtureState(p, gwN).frac > 0);
   // `current` stays the settlement number so it matches the scoreline above it;
   // `pending` is what the certain auto-subs will add at the final whistle
-  const left = { mid: a, current: gwManagerPoints(a, i), pending: pendingSubPoints(a, i), projected: Math.round(A.exp), remainingPlayers: remaining(a), toPlay: A.toPlay };
-  const right = { mid: b, current: gwManagerPoints(b, i), pending: pendingSubPoints(b, i), projected: Math.round(B.exp), remainingPlayers: remaining(b), toPlay: B.toPlay };
+  // `owed` is wider than `pending`: every bench point the projection is
+  // already counting, certain or not (see owedSubs)
+  const side = (mid, T) => {
+    const owedList = owedSubs(mid, i);
+    return { mid, current: gwManagerPoints(mid, i), pending: pendingSubPoints(mid, i), owed: owedList.reduce((t, s) => t + s.pts, 0), owedList, projected: Math.round(T.exp), remainingPlayers: remaining(mid), toPlay: T.toPlay };
+  };
+  const left = side(a, A), right = side(b, B);
   // speak to the pov manager if they're in this tie, about-them otherwise
   const P = pov === b ? right : pov === a ? left : left;
   const O = P === left ? right : left;
@@ -1546,6 +1561,13 @@ function matchNeeds(a, b, i, pov = null) {
     lines.push(margin > 0 ? `${neutral ? you + ' w' : 'W'}on by ${margin}.` : margin < 0 ? `${neutral ? you + ' l' : 'L'}ost by ${-margin}.` : 'Finished level.');
   } else {
     const pLeft = P.remainingPlayers, oLeft = O.remainingPlayers;
+    /* What each side needs is measured from where the scores WILL stand, not
+       from the settlement number. Ben Levy, 2 Dec 2026: 30-33 down, Vuskovic
+       sat on 5 on his bench for a Konsa who never got on, and this line told
+       him "Nobody left. This now requires an official-stat correction." He
+       won 35-32. With no bench points owed either way this is the same
+       number it always was. */
+    const margin = (P.current + P.owed) - (O.current + O.owed);
     if (margin === 0) {
       lines.push('All level. Next point takes the lead.');
       if (pLeft.length || oLeft.length) lines.push(`${you} have ${pLeft.length ? nameFew(pLeft) : 'nobody'} left; ${esc(teamName(O.mid))} ${oLeft.length ? nameFew(oLeft) : 'nobody'}.`);
@@ -1573,6 +1595,10 @@ function matchNeeds(a, b, i, pov = null) {
     if (P.pending) owed.push(`${neutral ? esc(teamName(P.mid)) : 'you'} ${P.pending > 0 ? '+' : ''}${P.pending}`);
     if (O.pending) owed.push(`${esc(teamName(O.mid))} ${O.pending > 0 ? '+' : ''}${O.pending}`);
     if (owed.length) lines.push(`Auto-subs still to be awarded — ${owed.join(', ')} at the final whistle.`);
+    // and the ones counted above that are not certain yet: say whose points
+    // they are, and what would undo them
+    const soft = [...P.owedList, ...O.owedList].filter(s => !s.certain && s.pts);
+    if (soft.length) lines.push(`Counted off the bench: ${soft.map(s => `${esc(PLAYER_BY_ID[s.in]?.name || 'a sub')}'s ${s.pts} for ${esc(PLAYER_BY_ID[s.out]?.name || 'his man')}`).join(', ')} — unless ${soft.length === 1 ? 'he gets' : 'they get'} on.`);
   }
   // the third result. A point apiece is worth saying out loud once it is a real
   // possibility rather than a rounding error (Marc, 24 Aug 2026: "if a draw is
@@ -3711,6 +3737,27 @@ function clubRoundOver(p, gwN) {
   const fx = teamFixturesInGw(p.team, gwN);
   return fx.length > 0 && fx.every(fxOver);
 }
+/* Ninety minutes gone in every game his club has this week, whistled or not.
+   A man still on the bench at that point is not coming on in any sense the
+   projection should wait for, and FPL's whistle can trail the real one by
+   minutes (Ben Levy, 2 Dec 2026). PROJECTION ONLY, like forecastSubs: the
+   certain list (pendingSubs) and settlement still wait for the whistle. */
+function clubAtNinety(p, gwN) {
+  if (!p) return false;
+  const fx = teamFixturesInGw(p.team, gwN);
+  return fx.length > 0 && fx.every(f => fxOver(f) || (f.started && (f.minutes || 0) >= 90));
+}
+// a game one of his men is in has kicked off and has not been whistled
+function whistleOutstanding(mid, gwIdx) {
+  const gwN = GAMEWEEKS[gwIdx]?.n;
+  if (gwN == null) return false;
+  const ids = new Set([...lineupFor(mid, gwIdx), ...liveXI(mid, gwIdx).xi]);
+  for (const pid of ids) {
+    const p = PLAYER_BY_ID[pid];
+    if (p && teamFixturesInGw(p.team, gwN).some(f => f.started && !fxOver(f))) return true;
+  }
+  return false;
+}
 function pendingSubs(mid, gwIdx, base) {
   const gwN = GAMEWEEKS[gwIdx]?.n;
   if (gwN == null) return [];
@@ -3795,7 +3842,7 @@ function forecastSubs(mid, gwIdx, base) {
   const cannotPlay = pid => {
     const p = PLAYER_BY_ID[pid];
     if (!p || appearedInGw(pid, gwIdx)) return false;
-    return clubRoundOver(p, gwN) || startChance(p, gwIdx) === 0;
+    return clubRoundOver(p, gwN) || clubAtNinety(p, gwN) || startChance(p, gwIdx) === 0;
   };
   // he can come on: he has ALREADY played (the surest sub there is — Toby,
   // 29 Aug, Amad ruled out with Munoz sat on 6 on the bench: "gone with
@@ -3837,6 +3884,16 @@ function liveXI(mid, gwIdx) {
     if (k >= 0) xi[k] = s.in;
   }
   return { xi, subs, forecast };
+}
+/* Every bench point the projection is already counting, one row a sub:
+   certain ones (pendingSubs) and the ones it can see coming where the man
+   coming on has ALREADY played. A forecast sub who has not kicked a ball has
+   nothing banked, so he is not here. */
+function owedSubs(mid, gwIdx) {
+  const lx = liveXI(mid, gwIdx);
+  const row = (s, certain) => ({ ...s, certain, pts: gwPlayerPoints(s.in, gwIdx) - gwPlayerPoints(s.out, gwIdx) });
+  return [...lx.subs.map(s => row(s, true)),
+    ...lx.forecast.filter(s => appearedInGw(s.in, gwIdx)).map(s => row(s, false))];
 }
 // what those certain subs will add to the score at the final whistle
 function pendingSubPoints(mid, gwIdx) {
