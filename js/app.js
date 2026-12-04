@@ -1463,10 +1463,10 @@ function startChance(p, gwIdx) {
                     fields the next legal man on the bench. That shirt is
                     never empty; the projection was scoring it as nought
 
-   Rebuilt blind for all thirteen rounds, the two together project 34.3 a
+   Rebuilt blind for all thirteen rounds, the two together project 34.2 a
    side against the 35.1 scored, and the average miss per side falls from 9.6
-   to 7.3. Picking the winner is a different matter and barely moves: that
-   is football.
+   to 7.4. Picking the winner is a different matter and barely moves (36 of
+   78 called right, from 34): that is football.
 
    CAMEO_SHARE is deliberately under the raw 60%: a cameo is worth less than
    his average afternoon, and 0.4 is where thirteen rounds settle. */
