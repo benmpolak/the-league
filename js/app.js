@@ -5664,13 +5664,18 @@ function confirmSheet({ title, body = '', yes = 'Confirm', note = '', alt = '' }
    tapping Sign/Claim with nobody marked out opens this — pick the man who
    makes way and the deal carries straight on into the usual confirm. The
    old order (out first, then Sign) still works exactly as before. */
-function chooseOutSheet(mid, inP, waiv, squadNow = null) {
+/* `again` is the second and later asks for the SAME man in (Ian, 1 Dec 2026:
+   "adding players to waivers particularly if it's the same player a few times
+   for different players in your squad can be a bit clunky"). Same sheet, same
+   rules; it says what it is for and its way out reads as finished rather than
+   cancelled, because the earlier lines are already lodged. */
+function chooseOutSheet(mid, inP, waiv, squadNow = null, again = false) {
   const tgw = transferGw();
   // the basket asks against the squad its earlier lines leave behind
   const squad = squadNow || squadAt(mid, tgw);
   const claimed = new Set(myClaims(mid).map(c => `${c.in}:${c.out}`));
   const legalFor = p => squadShapeOk([...squad.filter(x => x.id !== p.id), inP]);
-  if (window.__autoConfirm) { const f = squad.find(p => legalFor(p) && !(waiv && claimed.has(`${inP.id}:${p.id}`))); return Promise.resolve(f ? f.id : null); }
+  if (window.__autoConfirm) { if (again) return Promise.resolve(null); const f = squad.find(p => legalFor(p) && !(waiv && claimed.has(`${inP.id}:${p.id}`))); return Promise.resolve(f ? f.id : null); }
   return new Promise(resolve => {
     const ov = document.createElement('div');
     ov.className = 'overlay';
@@ -5683,10 +5688,10 @@ function chooseOutSheet(mid, inP, waiv, squadNow = null) {
       return `<button class="btn ghost small ${ok ? '' : 'dim'}" data-outpick="${p.id}" ${ok ? '' : `data-why="${esc(why)}" title="${esc(why)}"`} style="display:flex;align-items:center;gap:8px;width:100%;text-align:left;margin-bottom:6px"><span class="pos-badge pos-${p.pos}">${p.pos}</span> <b>${esc(p.name)}</b> <span class="muted" style="font-size:11px">${esc(p.club)}</span>${ok ? '' : `<span class="muted out-why" style="font-size:11px;margin-left:auto;text-align:right">${esc(why)}</span>`}</button>`;
     }).join('');
     ov.innerHTML = `<div class="card" style="max-width:420px;width:94%;max-height:80vh;overflow-y:auto">
-      <h2 style="margin-bottom:6px">${waiv ? 'Claim' : 'Sign'} ${esc(inP.name)} &mdash; who makes way?</h2>
-      <p class="muted" style="font-size:12px;margin-bottom:10px">${waiv ? 'Pick the man your claim would let go.' : `Pick the man who goes to waivers when ${esc(inP.name)} comes in.`}</p>
+      <h2 style="margin-bottom:6px">${again ? `${esc(inP.name)} again &mdash; who else could make way?` : `${waiv ? 'Claim' : 'Sign'} ${esc(inP.name)} &mdash; who makes way?`}</h2>
+      <p class="muted" style="font-size:12px;margin-bottom:10px">${again ? 'Each man you pick is another request on the end of your waiver list, in the order you pick them. Only one can land.' : waiv ? 'Pick the man your claim would let go.' : `Pick the man who goes to waivers when ${esc(inP.name)} comes in.`}</p>
       ${rows}
-      <button class="btn ghost" id="opCancel" style="width:100%;margin-top:8px">Cancel</button>
+      <button class="btn ghost" id="opCancel" style="width:100%;margin-top:8px">${again ? 'That&rsquo;s the lot' : 'Cancel'}</button>
     </div>`;
     // any external close (back button, overlay sweep) = cancel — never hang
     const origRemove = ov.remove.bind(ov);
@@ -10704,19 +10709,39 @@ function bindTransfers() {
              Toby, 2 Sept 2026.) */
           const bad = deadClaim({ in: inId, out: outId }, mid);
           if (bad) { toast(bad); return; }
-          if (!await confirmSheet({
+          const go = await confirmSheet({
             title: 'Lodge this claim?',
             body: dealRows([outP], [inP]),
             yes: 'Lodge claim',
             note: 'Resolves when waivers are processed. You can withdraw or reorder it from the Waiver list tab until then.',
-          })) return;
+            // the other ladder: the same man IN against several of your own
+            // (Ian, 1 Dec 2026). It used to be back to the pitch, mark another
+            // man, find the player again, Claim, Lodge — once per line.
+            alt: 'Lodge it, and claim him for someone else too',
+          });
+          if (!go) return;
           // the man going out stays marked: a claim moves nobody (Marc, 13 Oct
           // 2026 — a ladder with the same player out meant re-marking him)
-          const saved = await setClaims(mid, [...myClaims(mid), { in: inId, out: outId }]);
-          if (!saved.ok) { claimFailedSheet(inP, outP, saved.why); return; }
-          // a line, not a sheet (Ben, 15 Oct 2026): a ladder of claims was a
-          // sheet to dismiss per line. Still only once the league has it.
-          toast(`Saved with the league: ${inP.name} for ${outP.name}, #${myClaims(mid).length} on your list. Runs ${fmtWhen(nextLiveWaiverRun())}.${saved.dropped ? ` ${saved.dropped}` : ''}`, saved.dropped ? 7000 : 2600);
+          const lodge = async oId => {
+            const oP = PLAYER_BY_ID[oId];
+            const saved = await setClaims(mid, [...myClaims(mid), { in: inId, out: oId }]);
+            if (!saved.ok) { claimFailedSheet(inP, oP, saved.why); return false; }
+            // a line, not a sheet (Ben, 15 Oct 2026): a ladder of claims was a
+            // sheet to dismiss per line. Still only once the league has it.
+            toast(`Saved with the league: ${inP.name} for ${oP.name}, #${myClaims(mid).length} on your list. Runs ${fmtWhen(nextLiveWaiverRun())}.${saved.dropped ? ` ${saved.dropped}` : ''}`, saved.dropped ? 7000 : 2600);
+            return true;
+          };
+          if (!await lodge(outId)) return;
+          // one tap a line from here: the sheet comes back for the same man
+          // until he says that is the lot. Every line asks the desk's own
+          // questions first, exactly as the first one did.
+          while (go === 'alt') {
+            const nxt = await chooseOutSheet(mid, inP, true, null, true);
+            if (nxt == null) break;
+            const no = deadClaim({ in: inId, out: nxt }, mid);
+            if (no) { toast(no); continue; }
+            if (!await lodge(nxt)) break;
+          }
           return;
         }
         const tgw = transferGw();
