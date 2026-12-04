@@ -1045,6 +1045,51 @@ input.auto-rank { -moz-appearance: textfield; appearance: textfield; }
   .hist-rcbtn { grid-column: 2; justify-self: start; margin-top: 2px; }
   .hist-rc { margin-left: 12px; }
 }
+/* ---------- the wire, one line a deal (Toby, 27 Nov 2026) ----------
+   who · who in · who out · when, and a tap for the rest. Declared after
+   .hist-row on purpose: the line borrows that class (the new-deal mark and
+   the panel smoke both look for it) and overrides its grid. */
+.hist-density { margin-left: auto; }
+.hist-d { border-bottom: 1px solid rgba(38,50,80,.62); }
+.hist-d:last-of-type { border-bottom: none; }
+.hist-line {
+  grid-template-columns: 27px minmax(0, 1fr) minmax(0, 1.5fr) auto 12px;
+  gap: 9px; padding: 7px 0; border-bottom: none;
+  cursor: pointer; list-style: none; font-size: 12.5px; line-height: 1.3;
+}
+.hist-line::-webkit-details-marker { display: none; }
+.hist-line:hover .hl-chev, .hist-d[open] > .hist-line .hl-chev { color: var(--accent); }
+.hist-line .business-mark { width: 27px; height: 27px; font-size: 15px; border-radius: 8px; }
+.hist-line .business-waiver { font-size: 11px; }
+.hl-who, .hl-team { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.hl-team b, .hl-in, .hl-out { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hl-swap { color: #ffd75e; flex: none; }
+.hl-deal { display: flex; align-items: baseline; gap: 4px 12px; min-width: 0; flex-wrap: wrap; }
+.hl-in { font-weight: 700; }
+.hl-in i { color: var(--accent); font-style: normal; font-weight: 900; margin-right: 3px; }
+.hl-out { color: var(--muted); }
+.hl-out i { color: #e88b8b; font-style: normal; font-weight: 900; margin-right: 3px; }
+.hl-for { color: var(--muted); font-size: 10.5px; }
+.hl-chev { color: var(--muted); font-size: 12px; transition: transform .15s; }
+.hist-d[open] > .hist-line .hl-chev { transform: rotate(180deg); }
+.hist-body { padding: 0 0 10px 36px; }
+.hist-body .hist-flow { margin-top: 0; }
+.hist-acts { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; margin-top: 8px; }
+.hist-acts .hist-rcbtn { margin-left: auto; }
+@media (max-width: 640px) {
+  /* two short lines on a phone: club and time, then the deal */
+  .hist-line {
+    grid-template-columns: 27px minmax(0, 1fr) auto 12px; gap: 2px 8px;
+    grid-template-areas: "mark who when chev" "mark deal deal chev";
+  }
+  .hist-line > .business-mark { grid-area: mark; }
+  .hist-line > .hl-who { grid-area: who; }
+  .hist-line > .hl-deal { grid-area: deal; }
+  .hist-line > .hist-when { grid-area: when; }
+  .hist-line > .hl-chev { grid-area: chev; }
+  .hist-body { padding-left: 35px; }
+  .hist-acts .hist-rcbtn { grid-column: auto; margin: 0 0 0 auto; }
+}
 
 /* The No. 2 actually enters the conversation: his club-selected character
    pops into the briefing instead of another apologetic product disclaimer. */

@@ -9994,6 +9994,10 @@ function viewTransfers() {
     const kindOf = t => t.trade ? 'trade' : t.waiver ? 'waiver' : t.windowDraft ? 'window' : 'trough';
     const marks = { trade: '&#8644;', waiver: 'W', window: '&#9638;', trough: '+' };
     const hf = transfersView.histKind || '';
+    // one line a deal unless he asks for the cards; which lines he has opened
+    // is kept so a live refresh does not shut them in his face
+    const histFull = !!transfersView.histFull;
+    const histOpen = transfersView.histOpen || (transfersView.histOpen = {});
     const all = [...state.transfers].reverse();
     /* One trade, one line (Marc, 12 Sept 2026: "the commentary only needs to
        appear once here"). A trade writes a record for EACH side, so the wire
@@ -10056,7 +10060,9 @@ function viewTransfers() {
             <span class="business-label business-label-in">&#8593; IN</span> ${pbit(PLAYER_BY_ID[t.inId], 'hist-in')}
             <span class="business-label business-label-out">&#8595; OUT</span> ${pbit(PLAYER_BY_ID[t.outId], 'hist-out')}
           </div>`;
-      return `<div class="hist-row${newRow(t.t)}">
+      // the card as it has always been: the Full cards switch shows every
+      // deal this way, exactly as before
+      if (histFull) return `<div class="hist-row${newRow(t.t)}">
       <span class="business-mark business-${kindOf(t)}" aria-hidden="true">${marks[kindOf(t)]}</span>
       <div class="hist-main">
         <div class="business-who">${head} <span class="tag">${kindOf(t)}</span>${newWord(t.t)}${t.t ? ` <span class="muted hist-when">${fmtStamp(t.t)}</span>` : ''}</div>
@@ -10064,6 +10070,38 @@ function viewTransfers() {
       </div>
       <button class="btn ghost small hist-rcbtn" data-rc="${key}">Report card <span aria-hidden="true">&#9662;</span></button>
     </div><div class="rc-slot hist-rc" data-rcslot="${key}" style="display:none"></div>`;
+      /* One line a deal (Toby, 27 Nov 2026, passing on the rabble: "hard to
+         keep up with all the trades and waivers. Not as easy as the last
+         site". Marc, the same afternoon: it is in three places already. Both
+         right — it was all here, three deals to a phone screen, and a week of
+         26 moves was nine screens of thumb). The line says who, who in, who
+         out and when; a tap opens the rest — positions, clubs, the squad
+         link, the terms and the report card. Nothing has left the page. */
+      const nm = p => p ? esc(playerDisplayName(p)) : '&mdash;';
+      const who = (sides.length ? sides : [t.managerId])
+        .map(mid => `<span class="hl-team">${kitSvg(mid, 15)} <b>${esc(teamName(mid))}</b></span>`)
+        .join('<span class="hl-swap" aria-hidden="true">&#8644;</span>');
+      const deal = sides.length
+        ? sides.map(mid => `<span class="hl-in">${recs.filter(r => r.managerId === mid).map(r => nm(PLAYER_BY_ID[r.inId])).join(', ')}</span>`).join('<span class="hl-for">for</span>')
+        : `<span class="hl-in"><i aria-hidden="true">&#8593;</i><span class="sr-only">in </span>${nm(PLAYER_BY_ID[t.inId])}</span><span class="hl-out"><i aria-hidden="true">&#8595;</i><span class="sr-only">out </span>${nm(PLAYER_BY_ID[t.outId])}</span>`;
+      // which lines are open is remembered by the deal itself, not the ledger
+      // number: demo and legacy ledgers do not number their moves uniquely
+      const dkey = recs.length > 1 ? key : `m-${t.managerId}-${t.inId}-${t.outId}-${t.gw}`;
+      return `<details class="hist-d" data-histd="${dkey}"${histOpen[dkey] ? ' open' : ''}>
+      <summary class="hist-row hist-line${newRow(t.t)}">
+        <span class="business-mark business-${kindOf(t)}" title="${kindOf(t)}" aria-hidden="true">${marks[kindOf(t)]}</span>
+        <span class="hl-who">${who}${newWord(t.t)}</span>
+        <span class="hl-deal">${deal}</span>
+        ${t.t ? `<span class="muted hist-when">${fmtStamp(t.t)}</span>` : '<span></span>'}
+        <span class="hl-chev" aria-hidden="true">&#9662;</span>
+      </summary>
+      <div class="hist-body">
+        ${flow}
+        <div class="hist-acts"><span class="tag">${kindOf(t)}</span> ${(sides.length ? sides : [t.managerId]).map(teamBtn).join(' ')}
+          <button class="btn ghost small hist-rcbtn" data-rc="${key}">Report card <span aria-hidden="true">&#9662;</span></button></div>
+      </div>
+      <div class="rc-slot hist-rc" data-rcslot="${key}" style="display:none"></div>
+    </details>`;
     };
     const sectionHtml = s => `<div class="hist-gw"><b>Gameweek ${GAMEWEEKS[s.gw].n}</b> ${s.rows.length} ${s.rows.length === 1 ? 'move' : 'moves'}</div>${s.rows.map(rowHtml).join('')}`;
     const fbtn = (k, label) => `<button class="btn small ${hf === k ? '' : 'ghost'}" data-histkind="${k}">${label}${counts[k] || (!k && all.length) ? ` <span class="hist-count">${k ? counts[k] : all.length}</span>` : ''}</button>`;
@@ -10093,7 +10131,8 @@ function viewTransfers() {
         <div><span class="business-kicker">The Transfer Wire</span><h2>Every move, on the record</h2></div>
         <span class="muted">${newDealsHeading()}THE FULL LEDGER &middot; NOBODY FORGETS</span>
       </div>
-      <div class="hist-filters">${fbtn('', 'All')}${fbtn('trough', 'Trough')}${fbtn('waiver', 'Waivers')}${fbtn('trade', 'Trades')}${fbtn('window', 'Window')}</div>
+      <div class="hist-filters">${fbtn('', 'All')}${fbtn('trough', 'Trough')}${fbtn('waiver', 'Waivers')}${fbtn('trade', 'Trades')}${fbtn('window', 'Window')}
+        <button class="btn ghost small hist-density" data-histfull="${histFull ? '' : '1'}" title="${histFull ? 'One line a deal — tap a line for the rest' : 'Every deal opened out, as it used to be'}">${histFull ? 'One line each' : 'Full cards'}</button></div>
       ${pg ? pg.secs.map(sectionHtml).join('') : '<p class="muted" style="margin-top:12px">Nothing yet. Cowards.</p>'}${pager}</div>`;
   }
   // order — a proper table + wire-style history, not bare text (Ben, 14 Aug)
@@ -10292,10 +10331,14 @@ function bindTransfers() {
   if (trOut) trOut.onchange = () => { transfersView.out = +trOut.value || null; render(); };
   document.querySelectorAll('[data-histkind]').forEach(b => b.onclick = () => { transfersView.histKind = b.dataset.histkind; transfersView.histPage = 0; render(); });
   document.querySelectorAll('[data-histpage]').forEach(b => b.onclick = () => { transfersView.histPage = Math.max(0, +b.dataset.histpage); render(); });
+  document.querySelectorAll('[data-histfull]').forEach(b => b.onclick = () => { transfersView.histFull = !!b.dataset.histfull; render(); });
+  document.querySelectorAll('[data-histd]').forEach(d => d.ontoggle = () => { (transfersView.histOpen = transfersView.histOpen || {})[d.dataset.histd] = d.open; });
   // ledger team names open that club's squad (Ben, 10 Aug) — same jump as the report-card overlay
   document.querySelectorAll('[data-histteam]').forEach(b => b.onclick = () => { state.view = 'team'; teamView.mid = +b.dataset.histteam; save(); render(); });
   document.querySelectorAll('[data-rc]').forEach(b => b.onclick = () => {
-    const slot = document.querySelector(`[data-rcslot="${b.dataset.rc}"]`);
+    // the slot under THIS deal first: demo and legacy ledgers do not number
+    // their moves uniquely, and the first slot with the key is not always his
+    const slot = b.closest('.hist-d')?.querySelector('[data-rcslot]') || document.querySelector(`[data-rcslot="${b.dataset.rc}"]`);
     if (!slot) return;
     if (slot.style.display === 'none') {
       // the key is either a collapsed trade ("tr-<id>") or one move's ledger
