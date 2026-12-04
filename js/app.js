@@ -10752,26 +10752,27 @@ function bindTransfers() {
              Toby, 2 Sept 2026.) */
           const bad = deadClaim({ in: inId, out: outId }, mid);
           if (bad) { toast(bad); return; }
+          /* The other ladder: the same man IN against several of your own
+             (Ian, 1 Dec 2026). It used to be back to the pitch, mark another
+             man, find the player again, Claim, Lodge — once per line. `alt`
+             lodges this line and then asks who else could make way.
+             The man going out stays marked: a claim moves nobody (Marc, 13 Oct
+             2026 — a ladder with the same player out meant re-marking him). */
           const go = await confirmSheet({
             title: 'Lodge this claim?',
             body: dealRows([outP], [inP]),
             yes: 'Lodge claim',
             note: 'Resolves when waivers are processed. You can withdraw or reorder it from the Waiver list tab until then.',
-            // the other ladder: the same man IN against several of your own
-            // (Ian, 1 Dec 2026). It used to be back to the pitch, mark another
-            // man, find the player again, Claim, Lodge — once per line.
             alt: 'Lodge it, and claim him for someone else too',
           });
           if (!go) return;
-          // the man going out stays marked: a claim moves nobody (Marc, 13 Oct
-          // 2026 — a ladder with the same player out meant re-marking him)
           const lodge = async oId => {
-            const oP = PLAYER_BY_ID[oId];
+            const outP = PLAYER_BY_ID[oId];
             const saved = await setClaims(mid, [...myClaims(mid), { in: inId, out: oId }]);
-            if (!saved.ok) { claimFailedSheet(inP, oP, saved.why); return false; }
+            if (!saved.ok) { claimFailedSheet(inP, outP, saved.why); return false; }
             // a line, not a sheet (Ben, 15 Oct 2026): a ladder of claims was a
             // sheet to dismiss per line. Still only once the league has it.
-            toast(`Saved with the league: ${inP.name} for ${oP.name}, #${myClaims(mid).length} on your list. Runs ${fmtWhen(nextLiveWaiverRun())}.${saved.dropped ? ` ${saved.dropped}` : ''}`, saved.dropped ? 7000 : 2600);
+            toast(`Saved with the league: ${inP.name} for ${outP.name}, #${myClaims(mid).length} on your list. Runs ${fmtWhen(nextLiveWaiverRun())}.${saved.dropped ? ` ${saved.dropped}` : ''}`, saved.dropped ? 7000 : 2600);
             return true;
           };
           if (!await lodge(outId)) return;
