@@ -205,6 +205,42 @@ const transferGw = () => {
    projection. Neither of them knows the result. */
 let asOfGw = null;
 const asOfHides = i => asOfGw !== null && i != null && i >= asOfGw;
+/* ----- one draw of the page, one answer -----
+   Ian, 1 Dec 2026: "can take a while to move between pages". Measured on the
+   live league at phone speed, the Dashboard and Media took 2.9 seconds to
+   draw and the Table one. Nearly all of it was the same four questions —
+   who was in this side's eleven that week, who was on the bench, who came on,
+   what did they score — asked again from scratch thousands of times in one
+   draw (the Gazette alone rebuilds every past edition to see which lines it
+   has already used).
+
+   The answers cannot change while the page is being drawn: a draw is one
+   uninterrupted pass and nothing saves, syncs or taps in the middle of it.
+   So they are remembered for exactly that long and no longer. The memo
+   exists only inside render(), is thrown away when the draw ends (or throws),
+   and is keyed on the season wind-back, because a rebuilt deadline asks the
+   same question about a different world. Outside a draw — a tap, a save, a
+   waiver run, a test poking the functions directly — nothing is remembered
+   and every answer is worked out fresh, exactly as before. */
+let passMemo = null, passState = null;
+function passCached(kind, mid, gwIdx, compute, copy) {
+  if (!passMemo) return compute();
+  // a draw that swaps the whole state under itself starts again from nothing
+  if (passState !== state) { passMemo.clear(); passState = state; }
+  const key = `${kind}|${asOfGw}|${mid}|${gwIdx}`;
+  let v = passMemo.get(key);
+  if (v === undefined) { v = compute(); passMemo.set(key, v); }
+  // callers get their own copy: nobody can scribble on the remembered one
+  return copy ? copy(v) : v;
+}
+// run one uninterrupted piece of drawing with the memo open. Used by render()
+// and by the list redraws that happen without it (typing in the Trough search
+// redraws the table on every key). Nested calls share the outer memo.
+function inPass(fn) {
+  const mine = !passMemo;
+  if (mine) { passMemo = new Map(); passState = state; }
+  try { return fn(); } finally { if (mine) { passMemo = null; passState = null; } }
+}
 const gwIndexOfN = n => GAMEWEEKS.findIndex(g => g.n === n);
 function withAsOf(i, fn) {
   const prev = asOfGw;
@@ -2537,6 +2573,9 @@ function attendance(a, b, i) {
 
 /* ---------------- rosters (draft + transfers) ---------------- */
 function squadAt(mid, gwIdx) {
+  return passCached('sq', mid, gwIdx, () => squadAtNow(mid, gwIdx), v => [...v]);
+}
+function squadAtNow(mid, gwIdx) {
   const ids = new Set(state.draft.picks.filter(p => p.managerId === mid).map(p => p.playerId));
   for (const t of state.transfers) {
     if (t.managerId !== mid || t.gw > gwIdx) continue;
@@ -3645,6 +3684,9 @@ function lineupStamp(mid, gwIdx) {
   return `<span class="muted">XI set ${when}</span>${late ? ' <b style="color:#e05555" title="Edited after the deadline — the Committee has questions">AFTER KICK-OFF</b>' : ''}`;
 }
 function lineupFor(mid, gwIdx) {
+  return passCached('xi', mid, gwIdx, () => lineupForNow(mid, gwIdx), v => [...v]);
+}
+function lineupForNow(mid, gwIdx) {
   const squad = squadAt(mid, gwIdx);
   const squadIds = new Set(squad.map(p => p.id));
   const stored = state.lineups[mid] || {};
@@ -3741,6 +3783,9 @@ function appearedInGw(pid, gwIdx) {
 // the bench in priority order: stored order first (carried forward like lineups),
 // anyone unlisted appended by rating. Leftmost comes on first — Draft Fantasy style.
 function benchFor(mid, gwIdx) {
+  return passCached('bench', mid, gwIdx, () => benchForNow(mid, gwIdx), v => [...v]);
+}
+function benchForNow(mid, gwIdx) {
   const xi = new Set(lineupFor(mid, gwIdx));
   const squad = squadAt(mid, gwIdx).filter(p => !xi.has(p.id));
   const stored = state.benchOrders?.[mid] || {};
@@ -3760,6 +3805,9 @@ function setBenchOrder(mid, gwIdx, pids) {
 // auto-subs: starters who never played are replaced by bench players who did,
 // best-rated first, keeping the XI shape legal
 function effectiveXI(mid, gwIdx) {
+  return passCached('eff', mid, gwIdx, () => effectiveXINow(mid, gwIdx), v => ({ xi: [...v.xi], subs: v.subs.map(x => ({ ...x })) }));
+}
+function effectiveXINow(mid, gwIdx) {
   const xi = [...lineupFor(mid, gwIdx)];
   const ev = gwEvent(gwIdx);
   const anySynced = !!ev && Object.keys(ev.playerStats || {}).length > 0;
@@ -4021,6 +4069,9 @@ function liveScoreHtml(mid, gwIdx) {
   return `${n} <span class="pend-pts" title="Auto-subs already certain — awarded at the final whistle of the last game">${add > 0 ? '+' : '&minus;'}${Math.abs(add)}</span>`;
 }
 function gwManagerPoints(mid, gwIdx) {
+  return passCached('pts', mid, gwIdx, () => gwManagerPointsNow(mid, gwIdx));
+}
+function gwManagerPointsNow(mid, gwIdx) {
   const xi = effectiveXI(mid, gwIdx).xi;
   let pts = xi.reduce((t, pid) => t + gwPlayerPoints(pid, gwIdx), 0);
   // the Lobus honours his people (ledger #1) — only if the Committee turns the bonus on
@@ -4231,6 +4282,9 @@ function roundBlown(i) {
   return ts.length > 0 && Date.now() >= Math.max(...ts) + SETTLE_GRACE_MS;
 }
 function gwStatus(i) {
+  return passCached('st', 0, i, () => gwStatusNow(i));
+}
+function gwStatusNow(i) {
   const ev = gwEvent(i);
   const synced = !!ev && Object.keys(ev.playerStats || {}).length > 0;
   if (synced && (ev.final || gwIsOver(i) || roundBlown(i))) return 'final';
@@ -5862,9 +5916,14 @@ const SETUP_NAV = new Set(['draft', 'club', 'directory', 'rules', 'settings']);
 
 let lastRenderedView = null;
 function render() {
+  // remember line-ups and scores for this draw only (see passCached)
+  return inPass(renderPass);
+}
+function renderPass() {
   _chCache = null; // Cunthanger rebuilds its timeline once per pass
   applyMock(); // sandbox Simulation Chamber overlay — no-op everywhere else
   applyLiveStats(); // real-league live-match fast lane — no-op everywhere else
+  if (passMemo) passMemo.clear(); // the two overlays above may have moved the scores
   // the standing acting-as pen dies the moment the Chairman leaves the
   // Transfers page (sol test-night P2 — covers navigation, phase flips,
   // resets; hubActor additionally re-checks role and roster every call)
@@ -7650,7 +7709,9 @@ let statWindow = null;                 // null | { n } | { from, to } in GW NUMB
 function withStatWindow(w, fn) {
   const prev = statWindow;
   statWindow = w;
-  try { return fn(); } finally { statWindow = prev; }
+  // every player table is drawn through here, and sorting one asks for each
+  // man's numbers thousands of times: one pass, one memo (see passCached)
+  try { return inPass(fn); } finally { statWindow = prev; }
 }
 // rounds with stats on the board, oldest first. The round in play counts: this
 // is the scouting desk, where what happened on Saturday is the point.
@@ -7731,7 +7792,10 @@ function metricsFor(p) {
   // a window of "the last three" means different rounds once the calendar
   // rolls: the stat count alone is unchanged at that moment, and a cache
   // without it would keep serving the old round's numbers
-  const key = (live ? 'live:' + Object.values(state.matchStats).reduce((t, ev) => t + Object.keys(ev.playerStats || {}).length, 0) : 'pre') + ':fx' + (state.fixtures?.length || 0) + ':gw' + currentGwIndex()
+  // counting every stat row is the dear part of this key, and a sort asks
+  // for it per comparison: count once a pass
+  const statRows = live ? passCached('statrows', 0, 0, () => Object.values(state.matchStats).reduce((t, ev) => t + Object.keys(ev.playerStats || {}).length, 0)) : 0;
+  const key = (live ? 'live:' + statRows : 'pre') + ':fx' + (state.fixtures?.length || 0) + ':gw' + currentGwIndex()
     // ...and the window, or every surface would serve whichever one drew first
     + ':w' + (statWindow ? (statWindow.n ? 'n' + statWindow.n : `${statWindow.from}-${statWindow.to}`) : 'all');
   if (_metricsKey !== key) { _metricsCache = new Map(); _metricsKey = key; }
@@ -11546,7 +11610,12 @@ const progMasthead = (edition, gwN) => `<div class="prog-plate">
   <div class="prog-date"><span>${edition}</span><span>${gwN != null ? `Gameweek ${gwN}` : 'Season 2026/27'}</span><span>Est. 2015</span></div>
 </div>`;
 // what's on today's front step: {edition, gwN, article} or null
+// the Dashboard asks for today's paper twice in one draw (the card, and the
+// unread badge) and each asking wrote the whole edition: once is enough
 function progTodays() {
+  return passCached('paper', 0, 0, () => progTodaysNow() || null, v => v && { ...v }) || undefined;
+}
+function progTodaysNow() {
   if (typeof GazetteBreak !== 'undefined' && GazetteBreak.live()) return GazetteBreak.edition();
   const cur = currentGwIndex();
   const pick = (arr, seed) => arr[seed % arr.length];
