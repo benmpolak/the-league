@@ -1045,6 +1045,39 @@ input.auto-rank { -moz-appearance: textfield; appearance: textfield; }
   .hist-rcbtn { grid-column: 2; justify-self: start; margin-top: 2px; }
   .hist-rc { margin-left: 12px; }
 }
+/* ---------- the Transfers hub header (Ian, 1 Dec 2026: "a bit clunky") ----------
+   On a laptop the two groups dissolve into the card's own row, so it lays out
+   exactly as it always did. On a phone: every tab on one row under its short
+   name, the lens chip on a line of its own, the Trough's status as plain
+   lines instead of a pill broken over four, and an empty waiver list said in
+   one line. */
+.tr-tablist, .tr-lens { display: contents; }
+.tr-lens > :first-child { margin-left: auto; }
+.basket-hint-x { margin-left: auto; flex: none; background: none; border: none; color: var(--muted); font-size: 13px; padding: 4px 6px; cursor: pointer; }
+.basket-hint-x:hover { color: var(--text); }
+@media (max-width: 640px) {
+  .tr-tabs { display: block; padding: 10px 12px; margin-bottom: 12px; }
+  .tr-tablist { display: flex; flex-wrap: wrap; gap: 5px; }
+  /* three classes deep on purpose: a later phone rule sizes every .btn.small */
+  .tr-tabs .tr-tablist > .btn.small { flex: 1 1 auto; min-width: 0; padding: 10px 3px; font-size: 0; white-space: nowrap; }
+  .tr-tabs .tr-tablist > .btn.small::before { content: attr(data-short); font-size: 12px; }
+  .tr-tabs .tr-tablist > .btn.small .tag { font-size: 9.5px; padding: 1px 5px; margin-left: 3px; }
+  .tr-lens { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+  .tr-lens > :first-child { margin-left: 0; }
+  .tr-lens .tr-self { display: none; }
+  .trough-status { display: block; margin-top: 5px; }
+  .trough-status .tag {
+    display: block; border: 0; background: none; padding: 0; border-radius: 0;
+    font-size: 11.5px; font-weight: 500; letter-spacing: 0; line-height: 1.4;
+  }
+  .wl-more { display: none; }
+}
+@media (max-width: 350px) {
+  /* the smallest phones: the same five on one row, a size down */
+  .tr-tabs .tr-tablist { gap: 4px; }
+  .tr-tabs .tr-tablist > .btn.small { padding: 10px 2px; }
+  .tr-tabs .tr-tablist > .btn.small::before { font-size: 11px; }
+}
 /* the "who else could make way?" sheet keeps its way out in view while the
    squad scrolls under it (the card's own 20px padding is pulled back in) */
 .op-done {

@@ -9661,13 +9661,22 @@ function viewTransfers() {
   // on these pages — signings, claims, trades, window picks — lands in the
   // same gameweek, and the pages say so out loud
   const tgwHub = transferGw();
-  const head = `<div class="team-controls card">
-    ${tabs.map(([id, label]) => `<button class="btn small ${tab === id ? '' : 'ghost'}" data-trtab="${id}">${label}${id === 'trades' && pendingIn ? ` <span class="tag live-tag">${pendingIn}</span>` : ''}${id === 'claims' && nClaims ? ` <span class="tag">${nClaims}</span>` : ''}${id === 'window' && nWindow ? ` <span class="tag">${nWindow}</span>` : ''}</button>`).join('')}
-    ${SANDBOX && netOn() && isCommissioner() ? `<label class="tag" style="margin-left:auto">acting as&nbsp;<select id="actAsSel" style="font-size:11.5px">${state.managers.map(m => `<option value="${m.id}" ${m.id === mid ? 'selected' : ''}>${esc(managerName(m.id))}${m.id === whoami ? ' (me)' : ''}</option>`).join('')}</select></label>`
-      : `<span class="tag" style="margin-left:auto">acting as ${esc(managerName(mid))}</span>`}
-    <span class="tag" title="Squads and ownership on these pages are shown as of this gameweek — no deal ever rewrites a week already being played">deals land in <b>&nbsp;GW${GAMEWEEKS[tgwHub].n}</b>${tgwHub !== cur && gwStatus(cur) !== 'final' ? ` &middot; GW${GAMEWEEKS[cur].n} is in play` : ''}</span>
+  /* On a phone the five tabs wrapped onto two rows, with a row of chips under
+     them (Ian, 1 Dec 2026: "I still don't love the transfers - it's a bit
+     clunky"). Each tab carries a short name for a narrow screen, so all of
+     them sit on one row; the full names are still what a laptop shows and
+     what a screen reader says. Nobody is "acting as" anyone when they are
+     only watching, and on a phone a manager is not told he is acting as
+     himself. */
+  const tabShort = { trough: 'Trough', claims: 'Waiver list', window: 'Window', trades: 'Trades', history: 'History', order: 'Order' };
+  const watching = netOn() && (!whoami || whoami === -1);
+  const head = `<div class="team-controls card tr-tabs">
+    <div class="tr-tablist">${tabs.map(([id, label]) => `<button class="btn small ${tab === id ? '' : 'ghost'}" data-trtab="${id}" data-short="${tabShort[id] || label}">${label}${id === 'trades' && pendingIn ? ` <span class="tag live-tag">${pendingIn}</span>` : ''}${id === 'claims' && nClaims ? ` <span class="tag">${nClaims}</span>` : ''}${id === 'window' && nWindow ? ` <span class="tag">${nWindow}</span>` : ''}</button>`).join('')}</div>
+    <div class="tr-lens">${SANDBOX && netOn() && isCommissioner() ? `<label class="tag">acting as&nbsp;<select id="actAsSel" style="font-size:11.5px">${state.managers.map(m => `<option value="${m.id}" ${m.id === mid ? 'selected' : ''}>${esc(managerName(m.id))}${m.id === whoami ? ' (me)' : ''}</option>`).join('')}</select></label>`
+      : watching ? '' : `<span class="tag${mid === whoami ? ' tr-self' : ''}">acting as ${esc(managerName(mid))}</span>`}
+    <span class="tag" title="Squads and ownership on these pages are shown as of this gameweek — no deal ever rewrites a week already being played">deals land in <b>&nbsp;GW${GAMEWEEKS[tgwHub].n}</b>${tgwHub !== cur && gwStatus(cur) !== 'final' ? ` &middot; GW${GAMEWEEKS[cur].n} is in play` : ''}</span></div>
   </div>
-  ${netOn() && whoami && whoami !== mid ? `<p class="tag live-tag" style="display:inline-block;margin-bottom:8px">ACTING AS ${esc(teamName(mid))} — every signing, waiver and trade on this page is theirs, not yours</p>` : ''}`;
+  ${netOn() && whoami && whoami !== -1 && whoami !== mid ? `<p class="tag live-tag" style="display:inline-block;margin-bottom:8px">ACTING AS ${esc(teamName(mid))} — every signing, waiver and trade on this page is theirs, not yours</p>` : ''}`;
   // your own squad, always in view while you deal (Ben, mock night: "i dont
   // like that you cant see your team on the transfer page")
   const mySquadCard = (() => {
@@ -9881,8 +9890,12 @@ function viewTransfers() {
     // can be signed, count the men waiting on waivers and say Claim.
     const waitingNow = signableNow ? 0 : PLAYERS.filter(p => !ownedNow.has(p.id) && !arrivalLocked(p) && onWaivers(p)).length;
     const verbNow = signableNow ? 'Sign' : 'Claim';
-    const basketHint = BASKET_ON && !bLines.length && signableNow && ctl !== 'closed'
-      ? `<div class="basket-hint">&#129530; <span><b>Signing more than one?</b> Tap <b>Sign</b> as usual and choose <b>Basket it</b> at the end. Everyone after that goes in the basket, and you sign the lot in one go.</span></div>` : '';
+    // a tip, not a fixture: once read it can be put away for good on this
+    // device. The basket itself is still offered on every Sign sheet.
+    let hintOff = false;
+    try { hintOff = !!localStorage.getItem(`${LS_NS}-basket-tip-off`); } catch { /* private mode: keep the tip */ }
+    const basketHint = BASKET_ON && !bLines.length && signableNow && ctl !== 'closed' && !hintOff
+      ? `<div class="basket-hint">&#129530; <span><b>Signing more than one?</b> Tap <b>Sign</b> as usual and choose <b>Basket it</b> at the end. Everyone after that goes in the basket, and you sign the lot in one go.</span><button class="basket-hint-x" id="bkTipOff" title="Got it — put this tip away" aria-label="Got it, put this tip away">&#10005;</button></div>` : '';
     const basketBar = !bLines.length ? ''
       : transfersView.basketBusy ? `<div class="basket-bar" role="status"><span>&#129530; Signing your basket&hellip;</span></div>`
       : `<div class="basket-bar" role="region" aria-label="Your basket">
@@ -9912,7 +9925,7 @@ function viewTransfers() {
       </div>`;
     })();
     return `${head}${myPitchCard}${wdSign}<div class="card">
-      <h2>Waivers &amp; The Trough ${status}</h2>
+      <h2>Waivers &amp; The Trough <span class="trough-status">${status}</span></h2>
       <p class="muted trough-help-long" style="font-size:12px;margin-bottom:10px">Tap your <b>player out</b> on the pitch above then <b>${verbNow}</b> — or just tap <b>${verbNow}</b> on the man you want and pick who makes way. ${signableNow ? 'Instant if free, a waiver request if he&rsquo;s on waivers.' : 'Everyone is on waivers until the run, so it&rsquo;s a waiver request.'}</p>
       ${basketHint}${basketCard}
       ${(() => {
@@ -9923,7 +9936,7 @@ function viewTransfers() {
         const n = claims.length;
         return `<div class="lrow" style="font-size:12.5px;margin-bottom:10px;display:flex;align-items:center;gap:8px">
           ${n ? `<b>${n} waiver request${n === 1 ? '' : 's'} on your list</b> <span class="muted">&middot; processed ${esc(fmtWhen(nextRun))}</span>`
-            : `<span class="muted">No waiver requests on your list — Claim a player who's <b>on waivers</b> and he joins it.</span>`}
+            : `<span class="muted">No waiver requests on your list<span class="wl-more"> — Claim a player who's <b>on waivers</b> and he joins it.</span></span>`}
           <button class="btn ghost small" data-trtab="claims" style="margin-left:auto;flex-shrink:0">Waiver list${n ? ` (${n})` : ''}</button>
         </div>`;
       })()}
@@ -10403,6 +10416,7 @@ function bindTransfers() {
   document.querySelectorAll('[data-histkind]').forEach(b => b.onclick = () => { transfersView.histKind = b.dataset.histkind; transfersView.histPage = 0; render(); });
   document.querySelectorAll('[data-histpage]').forEach(b => b.onclick = () => { transfersView.histPage = Math.max(0, +b.dataset.histpage); render(); });
   document.querySelectorAll('[data-histfull]').forEach(b => b.onclick = () => { transfersView.histFull = !!b.dataset.histfull; render(); });
+  { const off = $('#bkTipOff'); if (off) off.onclick = () => { try { localStorage.setItem(`${LS_NS}-basket-tip-off`, '1'); } catch {} render(); }; }
   document.querySelectorAll('[data-histd]').forEach(d => d.ontoggle = () => { (transfersView.histOpen = transfersView.histOpen || {})[d.dataset.histd] = d.open; });
   // ledger team names open that club's squad (Ben, 10 Aug) — same jump as the report-card overlay
   document.querySelectorAll('[data-histteam]').forEach(b => b.onclick = () => { state.view = 'team'; teamView.mid = +b.dataset.histteam; save(); render(); });
