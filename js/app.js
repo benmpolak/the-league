@@ -223,6 +223,7 @@ const asOfHides = i => asOfGw !== null && i != null && i >= asOfGw;
    waiver run, a test poking the functions directly — nothing is remembered
    and every answer is worked out fresh, exactly as before. */
 let passMemo = null, passState = null;
+let _wvDigest = ''; // the latest waiver round as plain text, set when the wire is drawn
 function passCached(kind, mid, gwIdx, compute, copy) {
   if (!passMemo) return compute();
   // a draw that swaps the whole state under itself starts again from nothing
@@ -11562,9 +11563,25 @@ function latestBusinessCard(compact = false) {
   const bizOpen = !!window._bizOpen;
   const shownRows = bizOpen ? visible : visible.slice(0, FOLD_AT);
   const foldedCount = visible.length - shownRows.length;
+  /* The round, ready for the group chat (Toby, 27 Nov 2026, passing on the
+     rabble: "hard to keep up with all the trades and waivers"; Ben, 4 Dec:
+     yes, "if done well and not clunky or taking up more space"). One small
+     button on the strip that is already here, and it copies the whole round
+     as plain lines — who got whom, and who made way — in the order the
+     claims landed. Nothing new on the page. */
+  const runDay = publishedRun ? new Date(publishedRun).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : '';
+  const plain = id => PLAYER_BY_ID[id] ? playerDisplayName(PLAYER_BY_ID[id]) : '?';
+  _wvDigest = waiverResults.length ? [
+    `WAIVER RESULTS — ${runDay} — ${waiverResults.length} claim${waiverResults.length === 1 ? '' : 's'} landed`,
+    '',
+    ...[...waiverResults].reverse().map(g => `${teamName(g.managerId)}: ${g.ins.map(plain).join(' + ')}${g.outs.length ? ` for ${g.outs.map(plain).join(' + ')}` : ''}`),
+    '',
+    'The full wire: theleaguehq.co.uk/#transfers',
+  ].join('\n') : '';
   const waiverNotice = publishedRun ? `<div class="business-run">
     <b>WAIVER RESULTS</b> <span>${waiverResults.length ? `${waiverResults.length} CLAIM${waiverResults.length === 1 ? '' : 'S'} LANDED` : 'NO CLAIMS LANDED'}</span>
     <small>${new Date(publishedRun).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }).toUpperCase()}</small>
+    ${waiverResults.length ? `<button class="business-run-copy" data-wvcopy title="Copy this round for the group chat" aria-label="Copy the waiver results for the group chat">&#128203;</button>` : ''}
   </div>` : '';
   // the run banner sits where the run happened: below any business done
   // since it, above the round's own claims — not stapled to the masthead
@@ -14052,6 +14069,12 @@ function bindDash() {
   document.querySelectorAll('[data-goto]').forEach(b => b.onclick = () => {
     if (b.dataset.goto === 'transfers') transfersView.tab = 'history'; // Latest business lands on the full record
     state.view = b.dataset.goto; save(); render();
+  });
+  document.querySelectorAll('[data-wvcopy]').forEach(b => b.onclick = () => {
+    if (!_wvDigest) return;
+    (navigator.clipboard?.writeText(_wvDigest) || Promise.reject()).then(
+      () => toast('Waiver results copied — paste them into the group chat.'),
+      () => { window.prompt('Copy the waiver results:', _wvDigest); });
   });
   const bizMore = $('#bizMore');
   if (bizMore) bizMore.onclick = () => { window._bizOpen = true; render(); };
