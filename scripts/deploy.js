@@ -6,7 +6,8 @@
  *
  *   node scripts/deploy.js cutover-rules    -> database.rules.v2.json  (FREEZES legacy writes)
  *   node scripts/deploy.js legacy-rules     -> database.rules.json     (rollback: re-opens legacy)
- *   node scripts/deploy.js functions        -> Cloud Functions (mutate + waiverTick)
+ *   node scripts/deploy.js functions        -> all Cloud Functions
+ *   node scripts/deploy.js mutate           -> only the callable mutation handler
  */
 'use strict';
 const fs = require('fs');
@@ -45,6 +46,13 @@ const MODES = {
       + 'unaffected) but NEW legacy leagues can no longer be created anonymously, and\n'
       + 'the v2 subtree becomes readable per the final model, so the authenticated\n'
       + 'client can be rehearsed against the live project.',
+  },
+  mutate: {
+    config: 'firebase.json',
+    rules: null,
+    only: 'functions:mutate',
+    confirm: 'DEPLOY-MUTATE',
+    warning: 'This replaces the live mutate function only. Scheduled jobs and database rules stay unchanged.',
   },
   functions: {
     config: 'firebase.json',
@@ -85,7 +93,7 @@ if (m.rules) {
 } else {
   console.log(`project:  ${PROJECT}`);
   console.log(`config:   ${m.config}`);
-  console.log('target:   Cloud Functions (source: functions/)');
+  console.log(`target:   ${m.only} (source: functions/)`);
 }
 console.log(`\n${m.warning}\n`);
 
@@ -97,6 +105,7 @@ rl.question(`Type ${m.confirm} to proceed: `, answer => {
     process.exit(1);
   }
   const args = ['--yes', 'firebase-tools', 'deploy', '--only', m.only, '--config', m.config, '--project', PROJECT];
+  if (mode === 'mutate') args.push('--non-interactive');
   console.log(`\n> npx ${args.join(' ')}\n`);
   const res = spawnSync('npx', args, { cwd: ROOT, stdio: 'inherit' });
   process.exit(res.status ?? 1);
