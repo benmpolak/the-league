@@ -194,8 +194,16 @@ const noLiveFirebase = pg => pg.evaluate(() => !performance.getEntriesByType('re
   }), ids);
   chk('a basket crossing a deadline reports each actual server gameweek', rounds.weeks.every(g => rounds.paragraphs.some(x => x.includes(`Counts from GW${g}.`))) && rounds.remaining === 0, JSON.stringify(rounds));
   chk('each receipt names the starters from its actual gameweek', rounds.weeks.every((g, i) => rounds.paragraphs.some(x => x.includes(`Counts from GW${g}.`) && x.includes(rounds.names[i]) && x.includes(`in your GW${g} XI`))), JSON.stringify(rounds));
-  await p.evaluate(() => {
+  const destination = await p.evaluate(() => {
     Date.now = window._basketNow; lineupFor = window._basketLineupFor;
+    teamView.mid = 2; teamView.gw = 0;
+    document.querySelector('#bkSquad').click();
+    const opened = state.view === 'team' && teamView.mid === 1 && teamView.gw === 3;
+    state.view = 'transfers'; render();
+    return opened;
+  });
+  chk('View squad opens the last successful signing’s round after a deadline', destination);
+  await p.evaluate(() => {
     document.querySelectorAll('.overlay').forEach(o => o.remove()); render();
   });
 

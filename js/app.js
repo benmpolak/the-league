@@ -647,6 +647,8 @@ function applySharedSnapshot(data) {
 window.onSyncConnection = up => {
   syncConnected = up;
   renderSyncArea();
+  const deadline = document.querySelector('.xi-deadline');
+  if (deadline && netOn() && whoami > 0) deadline.outerHTML = deadlineCheck(whoami, nextEditableGw());
   if (document.getElementById('whoOverlay')) renderIdentity();
   if (up) { ceremonyReportFailures = 0; reportCeremonyReady(); } // retry an acknowledgement lost with the connection
 };
@@ -1792,11 +1794,54 @@ function deadlineCallHtml(a, b, i) {
     <div class="need-line">The Committee went for ${said}${pa != null ? `, projecting ${pa}&ndash;${pb}` : ''} &mdash; ${row.right ? 'and got it right.' : 'and got it wrong.'} <span class="muted" style="font-size:10px">${row.recorded ? 'Recorded at the deadline.' : 'Rebuilt: no record was kept of this one.'}</span></div>
   </div>`;
 }
+// The same projected XIs and order as the live bar. A double is one player
+// with two fixtures, not two players. Match times use the reader's clock.
+function remainingSide(side, i) {
+  const rows = side.remainingPlayers.map(p => {
+    const fixtures = teamFixturesInGw(p.team, GAMEWEEKS[i].n).filter(f => !fxOver(f));
+    const games = fixtures.map(f => {
+      const home = f.home === p.team;
+      const opp = home ? f.away : f.home;
+      const when = f.started ? '<b class="remaining-live">Live' + (+f.minutes > 0 ? ' ' + (+f.minutes) + '′' : '') + '</b>'
+        : Number.isFinite(Date.parse(f.date)) ? fmtWhen(f.date) : 'Kick-off TBC';
+      return `<span>v ${esc(TEAM_BY_NAME[opp]?.short || opp)} (${home ? 'H' : 'A'}) &middot; ${when}</span>`;
+    });
+    const first = fixtures[0];
+    const order = first?.started ? 0 : Date.parse(first?.date) || Infinity;
+    return { order, html: `<li><strong>${esc(playerDisplayName(p))}</strong>${games.join('')}</li>` };
+  }).sort((a, b) => a.order - b.order);
+  return `<div><h4>${esc(teamName(side.mid))}</h4>
+    ${rows.length ? `<ul>${rows.map(r => r.html).join('')}</ul>` : '<p>Nobody left.</p>'}</div>`;
+}
+function matchProjectionRow(m, i, scope) {
+  const live = m.state === 'live';
+  const points = side => `${live ? `<b>${side.current}</b> &middot; ` : ''}proj ${side.projected}`;
+  const row = label => `<span>${points(m.left)}</span><span class="prob-mid">${label}</span><span>${points(m.right)}</span>`;
+  const plain = label => `<div class="prob-row prob-sub">${row(label)}</div>`;
+  if (!live) return plain('projected points');
+  const count = `${m.left.toPlay} v ${m.right.toPlay} still to play`;
+  if (!scope) return plain(count);
+  // With no feed the model gives everyone a whole game. That is an estimate,
+  // not a fixture list. At 90 the projection runs out before the whistle.
+  if (!state.fixtures.some(f => f.gw === GAMEWEEKS[i].n)) return plain('Waiting for fixtures');
+  if (!m.left.toPlay && !m.right.toPlay) {
+    return plain(whistleOutstanding(m.left.mid, i) || whistleOutstanding(m.right.mid, i) ? 'Awaiting the whistle' : 'Nobody left');
+  }
+  // The Dashboard and its open matchup can show the same tie at once.
+  // Keep each disclosure independent and only for this gameweek.
+  const id = `remaining-${scope}-${i}-${m.left.mid}-${m.right.mid}`;
+  const open = document.getElementById(id)?.open;
+  return `<details class="remaining" id="${id}"${open ? ' open' : ''}>
+    <summary class="prob-row prob-sub" id="${id}-toggle" title="Who’s left to play?">${row(count)}</summary>
+    <div class="remaining-sides">${remainingSide(m.left, i)}${remainingSide(m.right, i)}</div>
+    <p class="remaining-note">Projected XIs. Live means the match is under way. Kick-offs in your local time.</p>
+  </details>`;
+}
 /* the Opta bar (Conway's ask, Lee-approved): live win chance + projected
    points for a matchup, recomputed every render as minutes tick down — you
    can go into Sunday 20:80 down and watch it swing. Pre-kickoff it's the pure
    squad-vs-squad projection; at full time it hands over to a result line. */
-function winProbBar(a, b, i, pov = null) {
+function winProbBar(a, b, i, pov = null, scope = null) {
   const m = matchNeeds(a, b, i, pov);
   const needLine = m.lines.length ? `<div class="need-line">${m.lines.join(' ')}</div>` : '';
   if (m.state === 'final') return needLine ? `<div class="prob-wrap prob-final">${needLine}</div>` : '';
@@ -1811,7 +1856,7 @@ function winProbBar(a, b, i, pov = null) {
   return `<div class="prob-wrap" title="Win, draw and loss chance from each XI's expected points, ${live ? 'updating as the gameweek plays out' : 'squad vs squad before kickoff'}">
     <div class="prob-row"><span><b>${w}%</b> ${kitSvg(a)}</span><span class="prob-mid">${live ? '<span class="rec"></span> LIVE WIN CHANCE' : 'WIN CHANCE'}${d ? ` &middot; <span class="prob-draw-pct">draw ${d}%</span>` : ''}</span><span>${kitSvg(b)} <b>${l}%</b></span></div>
     <div class="prob-bar"><span style="width:${w}%"></span>${d ? `<span class="prob-draw" style="width:${d}%"></span>` : ''}</div>
-    <div class="prob-row prob-sub"><span>${live ? `<b>${m.left.current}</b> &middot; proj ${m.left.projected}` : `proj ${m.left.projected}`}</span><span class="prob-mid">${live ? `${m.left.toPlay} v ${m.right.toPlay} still to play` : 'projected points'}</span><span>${live ? `<b>${m.right.current}</b> &middot; proj ${m.right.projected}` : `proj ${m.right.projected}`}</span></div>
+    ${matchProjectionRow(m, i, scope)}
     ${needLine}
   </div>`;
 }
@@ -2735,6 +2780,14 @@ function planningGwIndex() {
   let g = currentGwIndex();
   while (g < GAMEWEEKS.length - 1 && gwStatus(g) === 'final') g++;
   return g;
+}
+// A live or settled matchup can still be the headline. The manager can only
+// make a change to the first side whose deadline has yet to pass.
+function nextEditableGw() {
+  for (let g = (state.mock?.gw ?? -1) + 1; g < GAMEWEEKS.length; g++) {
+    if (Number.isFinite(Date.parse(gwFrom(g))) && !gwHasStarted(g)) return g;
+  }
+  return null;
 }
 /* Ham Cup selection window: opens 7 days before the tie's first kickoff (or
  * at the draw / Chairman's early-open if later); the Trough freezes at open */
@@ -5776,6 +5829,16 @@ window.addEventListener('popstate', () => {
 /* ----- transaction receipts (sol UX #1): after the deal, the paperwork —
    who came, who went, which gameweek it counts from, what it does to your
    XI, and where to go next. Same overlay language as everything else. ----- */
+// A receipt is about the round the server actually changed. The team picker
+// may still be on another manager or on a past round.
+function openMySquad(mid, gw) {
+  teamView.mid = mid && mid !== -1 ? mid : null;
+  teamView.gw = Number.isInteger(gw) && GAMEWEEKS[gw] ? gw : planningGwIndex();
+  teamView.pitchSel = null;
+  state.view = 'team';
+  save();
+  render();
+}
 function receiptSheet({ title, inP, outP, gw, note = '', mid = whoami, wasStarting = null, pending = false }) {
   // Executed deals strip the outgoing player before this sheet opens, so the
   // caller captures his pre-deal XI status. Pending claims have changed
@@ -5802,7 +5865,7 @@ function receiptSheet({ title, inP, outP, gw, note = '', mid = whoami, wasStarti
   const done = () => closeOv(ov);
   ov.onclick = e => { if (e.target === ov) done(); };
   ov.querySelector('#rcDone').onclick = done;
-  ov.querySelector('#rcSquad').onclick = () => { done(); state.view = 'team'; if (mid) teamView.mid = mid; save(); render(); };
+  ov.querySelector('#rcSquad').onclick = () => { done(); openMySquad(mid, gw); };
   ov.querySelector('#rcHist').onclick = () => { done(); state.view = 'transfers'; transfersView.tab = 'history'; save(); render(); };
 }
 // `alt` adds a second way forward under the main pair and resolves 'alt' —
@@ -5984,7 +6047,7 @@ function basketReceiptSheet({ done, stop, untried, mid }) {
   const close = () => closeOv(ov);
   ov.onclick = e => { if (e.target === ov) close(); };
   ov.querySelector('#bkDone').onclick = close;
-  ov.querySelector('#bkSquad').onclick = () => { close(); state.view = 'team'; if (mid) teamView.mid = mid; save(); render(); };
+  ov.querySelector('#bkSquad').onclick = () => { close(); openMySquad(mid, done.at(-1)?.gw ?? transferGw()); };
 }
 const dealLine = p => p ? `<b>${esc(p.name)}</b> <span class="muted">${esc(p.club)} ${p.pos}</span>` : '<b>?</b>';
 const dealRows = (outs, ins) => `<div class="deal">${
@@ -6057,7 +6120,8 @@ function renderPass() {
   if (transfersView.as != null && state.view !== 'transfers') transfersView.as = null;
   // keep keyboard focus across re-renders (remote updates land mid-typing)
   const ae = document.activeElement;
-  const focusId = ae && ae.id && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT') ? ae.id : null;
+  const focusId = ae && ae.id && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT'
+    || ae.matches('#main .remaining > summary')) ? ae.id : null;
   let caret = null;
   try { caret = focusId && ae.selectionStart != null ? ae.selectionStart : null; } catch { caret = null; }
 
@@ -6144,7 +6208,7 @@ function renderPass() {
   if (focusId) {
     const el = document.getElementById(focusId);
     if (el) {
-      el.focus();
+      el.focus({ preventScroll: el.tagName === 'SUMMARY' });
       try { if (caret != null) el.setSelectionRange(caret, caret); } catch { /* selects */ }
     }
   }
@@ -9529,6 +9593,9 @@ function assistantCard(mid, gw) {
   let ai = gw;
   while (ai < REGULAR_GWS - 1 && gwHasStarted(ai)) ai++;
   const gwN = GAMEWEEKS[ai].n;
+  if (!state.fixtures?.some(f => f.gw === gwN)) {
+    return head(`<p class="muted">Waiting for the GW${gwN} fixtures before I recommend any changes.</p>`);
+  }
   const xi = lineupFor(mid, ai);
   const xiSet = new Set(xi);
   const squad = squadAt(mid, ai);
@@ -9538,7 +9605,7 @@ function assistantCard(mid, gw) {
   const lines = [];
   // 1. no-fixture starters — the one mistake he will not forgive
   for (const s of starters) {
-    if (proj(s) === 0) lines.push(`<b>${pname(s)} has no fixture in GW${gwN}.</b> He cannot score from the sofa. Get him out of the XI.`);
+    if (confirmedBlank(s.team, gwN)) lines.push(`<b>${pname(s)} has no fixture in GW${gwN}.</b> He cannot score from the sofa. Get him out of the XI.`);
   }
   // 2. fitness doubts in the XI
   for (const s of starters) {
@@ -11233,6 +11300,79 @@ function bindInstall() {
   }
 }
 
+function deadlineRemaining(ms) {
+  const seconds = Math.max(0, Math.ceil(ms / 1000));
+  if (seconds < 60) return `${seconds}s left`;
+  const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
+  if (hours >= 24) return `${Math.floor(hours / 24)}d ${hours % 24}h left`;
+  return hours ? `${hours}h ${minutes % 60}m left` : `${minutes}m left`;
+}
+// A missing row in a partial download isn't proof of a blank. Only call it
+// when we have the club's entire home-and-away schedule and a dated round.
+function confirmedBlank(team, n) {
+  if (!TEAM_BY_NAME[team] || teamFixturesInGw(team, n).length || !state.fixtures.some(f => f.gw === n)) return false;
+  const games = state.fixtures.filter(f => (f.home === team || f.away === team) && Number.isFinite(Date.parse(f.date)));
+  return TEAMS.every(t => t.name === team || (games.some(f => f.home === team && f.away === t.name)
+    && games.some(f => f.away === team && f.home === t.name)));
+}
+function deadlineCheck(mid, gw) {
+  if (gw == null) return '';
+  const n = GAMEWEEKS[gw].n, deadline = new Date(gwFrom(gw));
+  const left = deadline.getTime() - Date.now();
+  const when = deadline.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const key = `${mid}:${gw}`, stored = state.lineups[mid] || {};
+  const { xi } = teamSheet(mid, gw);
+  const pending = netOn() && pendingLineups.has(key);
+  const known = !netOn() || confirmedLineups.has(key) || (cloudHasData && syncConnected);
+  // A transfer strips a player without clearing the previous timestamp.
+  // An automatically repaired XI must never get the old team's saved tick.
+  const exact = xiValid(xi) && xi.length === stored[gw]?.length && xi.every((id, i) => stored[gw][i] === id);
+  const saved = !pending && known && exact && stored[`${gw}-t`] > 0;
+  const status = pending ? 'Saving XI and bench…'
+    : !known ? 'XI unconfirmed · waiting for the league'
+    : saved ? (netOn() ? 'XI saved' : 'XI saved locally')
+    : !xiValid(xi) ? 'Check your XI · incomplete team'
+    : stored[gw] ? 'XI unconfirmed · check your team'
+    : Object.keys(stored).some(k => +k < gw && stored[k]?.length) ? 'XI carried over from an earlier week'
+    : 'XI auto-picked · review your team';
+  const age = Date.now() - Date.parse(state.feedGenerated);
+  const fresh = age >= 0 && age <= 90 * 60e3 && performance.now() < 90 * 60e3;
+  const issues = [], other = [];
+  if (known && fresh) {
+    for (const p of squadAt(mid, gw)) {
+      const starter = xi.includes(p.id);
+      const why = [];
+      if (starter && p.status === 'i') why.push('injured');
+      if (starter && p.status === 's') why.push('suspended');
+      if (starter && !hasLeft(p) && confirmedBlank(p.team, n)) why.push('no fixture');
+      if (why.length) issues.push(`<li>${pname(p)} <span>${why.join(' · ')}</span></li>`);
+      else if (p.status && p.status !== 'a') other.push(`<div class="lrow">${statusChip(p)} ${pname(p)} <span class="muted">${esc(p.news || 'unavailable')}</span></div>`);
+    }
+  }
+  return `<section class="xi-deadline" data-gw="${gw}" aria-label="GW${n} lineup deadline">
+    <div class="xi-due"><b>GW${n} deadline</b><span id="xiTimeLeft">${deadlineRemaining(left)}</span></div>
+    <time datetime="${deadline.toISOString()}">${esc(when)}</time>
+    <div class="xi-status${saved ? ' is-saved' : ''}">${saved ? '&#10003; ' : ''}${status}</div>
+    ${issues.length ? `<div class="xi-alert">Check your starters</div><ul>${issues.join('')}</ul>` : ''}
+    ${other.length ? `<details><summary>${issues.length ? 'Other squad flags' : 'Squad flags'} (${other.length})</summary>${other.join('')}</details>` : ''}
+    ${known && !fresh ? '<div class="muted">Team news unconfirmed. Reload for the latest.</div>' : ''}
+  </section>`;
+}
+// Update only the clock. A new editable week also changes the dashboard's
+// shortcut, so redraw once on the boundary, including on a phone waking up.
+function tickLineupDeadline() {
+  if (document.hidden) return;
+  const clock = document.getElementById('xiTimeLeft');
+  if (!clock) return;
+  const gw = +clock.closest('.xi-deadline').dataset.gw;
+  const ms = Date.parse(gwFrom(gw)) - Date.now();
+  if (ms <= 0) { render(); return; }
+  const label = deadlineRemaining(ms);
+  if (clock.textContent !== label) clock.textContent = label;
+}
+setInterval(tickLineupDeadline, 1000);
+document.addEventListener('visibilitychange', tickLineupDeadline);
+
 function viewDash() {
   // a signed-out visitor must never be shown manager #1's world as "yours" —
   // Toby got a dashboard of Ben's team and reasonably concluded the app
@@ -11246,14 +11386,17 @@ function viewDash() {
   const pair = pairingsFor(cur).find(pr => pr.includes(mid));
   const opp = pair ? (pair[0] === mid ? pair[1] : pair[0]) : null;
   const started = gwUnderway(cur); // display truth — a simulated GW counts
-  const flags = mid == null ? [] : squadAt(mid, cur).filter(p => p.status && p.status !== 'a');
+  const editableGw = nextEditableGw();
   const offersIn = toArr(state.trades).filter(t => t.status === 'pending' && t.to === mid);
   const myCl = myClaims(mid);
+  const waiverStatus = netOn() && mid === whoami && privateClaimsOwner !== mid ? 'Loading your waiver list…'
+    : netOn() && pendingClaims.has(mid) ? (myCl.length ? 'Saving your waiver list…' : 'Withdrawing your last request…')
+    : netOn() && myCl.some(c => !c.t) ? 'Waiting for confirmation from the league…'
+    : myCl.length ? `${myCl.length} claim${myCl.length > 1 ? 's' : ''} lodged.` : 'No claims lodged.';
   // settled results only — the table must not shuffle mid-match (Toby, GW1
   // weekend: "Does table update live?" — killed by Chairman's order, 22 Aug)
   const table = h2hStandings(false);
   const myPos = mid == null ? 0 : table.findIndex(r => r.id === mid) + 1;
-  const deadline = new Date(gwFrom(cur));
   // Ben, 4 Sept: both pitches stay visible directly on the mobile dashboard.
   // Revisited 6 Nov 2026 (Fable UX review, Ben kept it): on a phone they took ~2,000px
   // before Needs your attention, so under 700px they wait behind "Show the
@@ -11278,7 +11421,7 @@ function viewDash() {
         <span class="fx-side">${kitSvg(pair[1], 28)}<b>${esc(teamName(pair[1]))}</b></span>
       </div>
       <div class="venue-line">${derbyTag(pair[0], pair[1]) ? derbyTag(pair[0], pair[1]) + ' &middot; ' : ''}at ${esc(stadium(pair[0]))}${gwStatus(cur) === 'final' ? ' &middot; full time' : ''}</div>
-      ${winProbBar(pair[0], pair[1], cur, mid)}
+      ${winProbBar(pair[0], pair[1], cur, mid, 'dash')}
       <button type="button" class="btn ghost small dash-pitch-toggle" id="dashPitchToggle" aria-controls="dashPitches" aria-expanded="${pitchesOpen}">${pitchesOpen ? 'Hide the pitches' : 'Show the pitches'}</button>
         <div class="mu-grid dash-mu${pitchesOpen ? ' open' : ''}" id="dashPitches" style="margin-top:10px">
         ${pair.map(pmid => `<div>
@@ -11287,9 +11430,9 @@ function viewDash() {
         </div>`).join('')}
         </div>
       ` : '<p class="muted">No fixture this week — playoffs or the off-season.</p>'}
-      <p class="muted" style="font-size:12px;margin-top:10px">${started ? 'Lineups are locked.' : `Lineup locks ${deadline.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}.`} You sit <b style="color:var(--text)">${myPos}${['th','st','nd','rd'][((myPos%100>10&&myPos%100<14)?0:Math.min(myPos%10,4))] || 'th'}</b>.</p>
+      <p class="muted" style="font-size:12px;margin-top:10px">You sit <b style="color:var(--text)">${myPos}${['th','st','nd','rd'][((myPos%100>10&&myPos%100<14)?0:Math.min(myPos%10,4))] || 'th'}</b>.</p>
       <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
-        <button class="btn small" data-goto="team">Set my lineup</button>
+        <button class="btn small" data-goto="team">${editableGw == null ? 'View my team' : 'Set my lineup'}</button>
         <button class="btn ghost small" data-goto="transfers">Transfers</button>
         <button class="btn ghost small" data-goto="h2h">Matches</button>
       </div>
@@ -11297,6 +11440,7 @@ function viewDash() {
     <div class="dash-side-stack">
     <div class="card dash-attention">
       <h2>Needs your attention</h2>
+      ${deadlineCheck(mid, editableGw)}
       ${sinceLastHereNudge(mid)}
       ${offersIn.length ? `<button type="button" class="gz-nudge offer-nudge" id="offerNudge">
         <span class="gz-nudge-tag">OFFER IN</span>
@@ -11306,9 +11450,8 @@ function viewDash() {
         <span class="gz-nudge-go" aria-hidden="true">&rarr;</span>
       </button>` : ''}
       <div id="gazetteNudgeSlot" aria-live="polite">${mediaNudge()}</div>
-      ${flags.length ? `<h3>Squad flags</h3>${flags.map(p => `<div class="lrow" style="font-size:12.5px">${statusChip(p)} ${pname(p)} <span class="muted" style="font-size:11px">${esc(p.news || 'unavailable')}</span></div>`).join('')}` : '<p class="muted" style="font-size:12.5px">Squad fully fit. Enjoy it while it lasts.</p>'}
       <h3 style="margin-top:12px">Waivers</h3>
-      <p class="muted" style="font-size:12.5px">${myCl.length ? `${myCl.length} claim${myCl.length > 1 ? 's' : ''} lodged.` : 'No claims lodged.'} <span id="wvClock">${waiverClockLine()}</span></p>
+      <p class="muted" style="font-size:12.5px"><span role="status">${waiverStatus}</span> <span id="wvClock">${waiverClockLine()}</span></p>
       ${(() => {
         const lastRes = [];
         for (let k = cur; k >= 0 && lastRes.length < 3; k--) {
@@ -14211,6 +14354,7 @@ function bindDash() {
   const ds = $('#dashSignIn');
   if (ds) ds.onclick = () => { spectating = false; localStorage.removeItem(SPECT_KEY); whoami = null; forceIdentity = true; render(); };
   document.querySelectorAll('[data-goto]').forEach(b => b.onclick = () => {
+    if (b.dataset.goto === 'team') return openMySquad(whoami, nextEditableGw());
     if (b.dataset.goto === 'transfers') transfersView.tab = 'history'; // Latest business lands on the full record
     state.view = b.dataset.goto; save(); render();
   });
@@ -14422,7 +14566,7 @@ function showMatchup(a, b, i) {
       <span class="fx-score${started ? '' : ' projected'}">${started ? '' : '<span class="proj-tag">proj</span> '}${started ? liveScoreHtml(a, i) : projectedGwScore(a, i)} &ndash; ${started ? liveScoreHtml(b, i) : projectedGwScore(b, i)}</span>
       <span class="fx-side">${kitSvg(b, 28)}<b>${esc(teamName(b))}</b></span>
     </div>
-    ${winProbBar(a, b, i, (whoami === a || whoami === b) ? whoami : null)}
+    ${winProbBar(a, b, i, (whoami === a || whoami === b) ? whoami : null, 'match')}
     ${deadlineCallHtml(a, b, i)}
     ${adStrip(a * 1009 + b * 31 + i, 4, a)}
     <div class="mu-grid">${side(a)}${side(b)}</div>

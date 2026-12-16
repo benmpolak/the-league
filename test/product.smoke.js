@@ -110,8 +110,10 @@ const chk = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  $
     b.click(); await new Promise(r => setTimeout(r, 250));
     const ovTxt = document.querySelector('.overlay .card')?.innerText || '';
     const hasBits = /Counts from GW\d+/.test(ovTxt) && /(XI is untouched|pick his replacement)/.test(ovTxt) && /View squad/.test(ovTxt) && /History/.test(ovTxt);
+    teamView.mid = 2; teamView.gw = tgw === 0 ? 1 : 0;
     const sq = document.querySelector('#rcSquad'); sq?.click(); await new Promise(r => setTimeout(r, 120));
-    const wentToTeam = state.view === 'team';
+    const wentToTeam = state.view === 'team' && teamView.mid === mid && teamView.gw === tgw
+      && squadAt(mid, teamView.gw).some(p => p.id === inP.id);
     return { hasBits, wentToTeam };
   });
   chk('UX#1 signing shows a receipt (GW, XI impact, squad/history links) and View squad navigates',

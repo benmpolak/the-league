@@ -801,6 +801,60 @@ const CRAFT_LIVE = `((scoreSpec, clubPlan, forcedPair) => {
   chk('A player card stays on top and Back still closes one card at a time', liveCards.stacked && liveCards.back);
   chk('Later kick-off still lists owned players after the gameweek starts', liveCards.pre);
   chk('Double gameweek totals never masquerade as a single match', liveCards.double);
+  /* One of the live clubs plays again later in the round. Only one row per
+     projected player, and independent disclosures on Home and in the card. */
+  await cards.setViewport({ width: 320, height: 650 });
+  await cards.emulateTimezone('America/New_York');
+  await cards.evaluate(() => {
+    whoami = pairingsFor(0)[0][0];
+    state.view = 'dash';
+    state.fixtures[1].started = false;
+    state.fixtures[1].date = '2026-08-16T20:30:00Z';
+    render();
+    $('#main .remaining summary').focus();
+  });
+  await cards.keyboard.press('Enter');
+  const left = await cards.evaluate(() => {
+    const out = {};
+    const [a, b] = pairingsFor(0)[0];
+    const m = matchNeeds(a, b, 0, a);
+    const dash = () => $('#main .remaining');
+    const match = () => $('#muOverlay .remaining');
+    const sides = [...dash().querySelectorAll('.remaining-sides > div')];
+    out.counts = dash().open && sides.length === 2 && sides.every((side, k) => {
+      const expected = k ? m.right : m.left;
+      const names = [...side.querySelectorAll('li strong')].map(el => el.textContent).sort();
+      return names.length === expected.toPlay && JSON.stringify(names) === JSON.stringify(expected.remainingPlayers.map(playerDisplayName).sort());
+    });
+    const twoGames = [...dash().querySelectorAll('li')].find(li => li.querySelectorAll('span').length === 2);
+    out.double = twoGames && twoGames.textContent.includes('Live 33′')
+      && twoGames.textContent.includes('Visitors (H)') && twoGames.textContent.includes('16:30');
+    out.phone = dash().scrollWidth <= dash().clientWidth && dash().getBoundingClientRect().right <= innerWidth;
+    render();
+    out.focus = dash().open && document.activeElement === dash().querySelector('summary');
+    $('#main [data-mu]').click();
+    out.separate = match() && !match().open && dash().open && match().id !== dash().id;
+    match().querySelector('summary').focus();
+    match().querySelector('summary').click();
+    state.liveStats = null;
+    state.fixtures[0].fp = true;
+    render();
+    out.update = match().open && dash().open && document.activeElement === match().querySelector('summary')
+      && !match().querySelector('.remaining-live') && match().textContent.includes('Visitors (H)');
+    out.phone = out.phone && match().scrollWidth <= match().clientWidth && match().getBoundingClientRect().right <= innerWidth;
+    match().querySelector('summary').click();
+    render();
+    out.separate = out.separate && !match().open && dash().open;
+    state.fixtures = [];
+    render();
+    out.missing = !$('.remaining') && $('.prob-sub').textContent.includes('Waiting for fixtures');
+    return out;
+  });
+  chk('Keyboard opens both projected XIs with one row per remaining player', left.counts);
+  chk('Live and later fixtures share one row with kick-off in the reader’s time zone', left.double);
+  chk('Each disclosure keeps its own state and focus as the whistle removes a game', left.focus && left.separate && left.update);
+  chk('Both breakdowns fit at 320px', left.phone);
+  chk('Missing fixtures never show an invented count', left.missing);
   await cards.close();
 
   chk('N21: no uncaught page errors across all pages', allErrors.length === 0, allErrors.join(' | ').slice(0, 200));

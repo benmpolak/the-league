@@ -57,6 +57,11 @@ const chk = (name, cond, extra = '') => { n++; console.log(`${cond ? 'PASS' : 'F
     return [freeOf('DF').id, mine('DF')[0].id, freeOf('MF').id, mine('MF')[0].id];
   });
 
+  const dashStatus = () => p.evaluate(() => {
+    const wrap = document.createElement('div');
+    wrap.innerHTML = viewDash();
+    return wrap.querySelector('#wvClock')?.parentElement.textContent || '';
+  });
   /* 1 — provisional until echoed */
   await p.evaluate(ids => { window._save1 = setClaims(1, [{ in: ids[0], out: ids[1] }]); }, ids);
   await sleep(50);
@@ -64,6 +69,8 @@ const chk = (name, cond, extra = '') => { n++; console.log(`${cond ? 'PASS' : 'F
   chk('a claimSet request is dispatched', prov.calls === 1, JSON.stringify(prov));
   chk('the list on screen is marked provisional meanwhile', prov.pend.length === 1 && prov.pend[0] === true, JSON.stringify(prov));
   chk('the provisional mark never travels to the server', prov.payloadClean);
+  const saving = await dashStatus();
+  chk('the dashboard reports a save in progress without claiming it is lodged', saving.includes('Saving your waiver list') && !saving.includes('lodged'), saving);
   await p.evaluate(() => { transfersView.tab = 'claims'; state.view = 'transfers'; render(); });
   const html1 = await p.evaluate(() => document.body.innerHTML);
   chk('Waiver list shows "saving…" and an amber warning while unconfirmed', /claim-unsaved/.test(html1) && /not yet confirmed by the league/.test(html1));
@@ -79,6 +86,7 @@ const chk = (name, cond, extra = '') => { n++; console.log(`${cond ? 'PASS' : 'F
   chk('and the list on screen rolls back to what the league holds (nothing)', after.left === 0, JSON.stringify(after));
   chk('the failure is toasted', /fetch|did not save/i.test(after.toast), after.toast);
 
+  chk('the dashboard rolls back after rejection', (await dashStatus()).includes('No claims lodged.'));
   /* 3 — success + echo = ticks */
   await p.evaluate(ids => { window._save2 = setClaims(1, [{ in: ids[0], out: ids[1] }, { in: ids[2], out: ids[3] }]); }, ids);
   await sleep(50);
@@ -91,6 +99,7 @@ const chk = (name, cond, extra = '') => { n++; console.log(`${cond ? 'PASS' : 'F
   chk('once echoed, every request carries a saved tick', (html3.match(/claim-saved/g) || []).length === 2 && !/claim-unsaved/.test(html3));
   chk('and the status line says all are saved with the league', /All 2 on this list are saved with the league/.test(html3));
 
+  chk('the dashboard counts the confirmed list', (await dashStatus()).includes('2 claims lodged.'));
   /* 4 — a browser that knows it is offline is refused before any request */
   const before = await p.evaluate(() => window._calls.length);
   await p.setOfflineMode(true);
