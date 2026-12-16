@@ -99,6 +99,61 @@ const chk = (name, cond, extra = '') => { n++; console.log(`${cond ? 'PASS' : 'F
   chk('offline browser is refused with a plain message', /offline/i.test(off), off);
   chk('and no request is even attempted', (await p.evaluate(() => window._calls.length)) === before);
 
+  /* A rollover is ONE save, even when a late refusal lands after the
+     manager has already changed the order a second time. */
+  const rollover = await p.evaluate(async ids => {
+    const tick = () => new Promise(r => setTimeout(r, 0));
+    const gw = currentGwIndex();
+    const a = { in: ids[0], out: ids[1], t: 61 };
+    const b = { in: ids[2], out: ids[3], t: 62 };
+    const old = { claims: { [gw - 1]: [a], [gw]: [b] } };
+    window.onPrivateSnapshot(old);
+    const initial = window._calls.length;
+    const attempted = setClaims(1, [b, a]);
+    await tick();
+    const data = window._calls.at(-1).data;
+    const one = data.gwIndex === gw && data.replaceList === true && data.claims.length === 2
+      && data.claims.every(c => !('pending' in c) && !('t' in c));
+    const preview = document.querySelectorAll('.claim-unsaved').length === 2
+      && !document.querySelector('.claim-saved') && myClaims(1)[0].in === b.in;
+    window._resolvers.shift().reject(new Error('Refused the replacement'));
+    const failed = await attempted;
+    await tick();
+    const restored = !failed.ok && myClaims(1)[0].t === 61 && myClaims(1)[1].t === 62
+      && window._calls.length === initial + 1 && !window._resolvers.length;
+    if (!restored) return { one, preview, restored };
+    const first = setClaims(1, [b, a]);
+    const latest = setClaims(1, [a]);
+    await tick();
+    const accepted = [{ ...b, t: 64 }, { ...a, t: 65 }];
+    window.onPrivateSnapshot({ claims: { [gw]: accepted }, claimsSavedAt: 66 });
+    window._resolvers.shift().resolve({ ok: true, savedClaims: accepted, replacedThrough: gw, savedAt: 66 });
+    await first;
+    await tick();
+    const held = myClaims(1).length === 1 && myClaims(1)[0].in === a.in && myClaims(1)[0].pending;
+    window._resolvers.shift().reject(new Error('Refused the second change'));
+    await latest;
+    const latestSaved = myClaims(1).length === 2 && myClaims(1)[0].t === 64 && !myClaims(1)[0].pending;
+    const clear = setClaims(1, []);
+    await tick();
+    const clearing = /Withdrawing/.test(document.querySelector('.claim-status')?.textContent || '');
+    window._resolvers.shift().resolve({ ok: true, savedClaims: [], replacedThrough: gw, savedAt: 74 });
+    await clear;
+    window.onPrivateSnapshot({ claims: { [gw]: accepted }, claimsSavedAt: 66 });
+    const cleared = !myClaims(1).length && !document.querySelector('.claim-status');
+    window.onPrivateSnapshot({ claimsSavedAt: 74 });
+    window.onPrivateSnapshot({ claims: { [gw]: [b] }, claimsSavedAt: 81 });
+    const later = myClaims(1)[0]?.t === b.t;
+    return { one, preview, restored, held, latestSaved, clearing, cleared, later };
+  }, ids);
+  chk('rollover sends one complete unstamped replacement', rollover.one);
+  chk('a reordered list never keeps old saved ticks', rollover.preview);
+  chk('a refused replacement leaves the carried list in order with no follow-up clear', rollover.restored);
+  chk('an old echo cannot remove a newer preview', rollover.held);
+  chk('a refused second edit reveals the accepted first edit', rollover.latestSaved);
+  chk('a delayed snapshot cannot undo an acknowledged withdrawal', rollover.clearing && rollover.cleared);
+  chk('a newer edit from another device still comes through', rollover.later);
+
   /* 5 — the claim flow itself waits for the league before any receipt */
   const src = fs.readFileSync(require('path').join(__dirname, '..', 'js', 'app.js'), 'utf8');
   const flow = src.slice(src.indexOf("title: 'Lodge this claim?'"), src.indexOf("title: 'Lodge this claim?'") + 900);

@@ -716,6 +716,93 @@ const CRAFT_LIVE = `((scoreSpec, clubPlan, forcedPair) => {
     dBands.docW <= 320, `scrollWidth ${dBands.docW}`);
   await dash320.close();
 
+  /* Open match cards must follow the same updates as the rows underneath.
+     A separate page keeps its Back history independent of the checks above. */
+  const cards = await newPage(ctx, baseUrl + '?nosync', { width: 390, height: 540 });
+  await cards.evaluate(SEED_SEASON);
+  const liveCards = await cards.evaluate(async () => {
+    const out = {};
+    const n = GAMEWEEKS[0].n;
+    const now = new Date(GAMEWEEKS[0].from).getTime() + 3600000;
+    Date.now = () => now;
+    state.view = 'h2h'; h2hView.gw = 0; state.feedGenerated = null;
+    const [a] = pairingsFor(0)[0];
+    const pid = effectiveXI(a, 0).xi[0], home = PLAYER_BY_ID[pid].team;
+    const away = TEAMS.find(t => t.name !== home).name;
+    state.fixtures = [
+      { id: 7101, gw: n, home, away, date: new Date(now - 1800000).toISOString(), started: true },
+      { id: 7102, gw: n, home, away: 'Visitors', date: new Date(now + 86400000).toISOString(), started: false },
+    ];
+    const tick = goals => {
+      const playerStats = {};
+      for (const p of PLAYERS.filter(p => p.team === home || p.team === away)) {
+        playerStats[p.id] = { min: 30 + goals, st: 1, g: p.id === pid ? goals : 0 };
+      }
+      state.liveStats = { n, t: now + 60000 * goals, playerStats,
+        fx: [{ id: 7101, hs: goals, as: 0, min: 30 + goals, started: true }] };
+      render();
+    };
+    const back = () => new Promise(resolve => {
+      window.addEventListener('popstate', () => resolve(), { once: true });
+      history.back();
+    });
+    out.pending = fixtureCardBody(state.fixtures[0]).body.includes('Waiting for the match details');
+    tick(0);
+    const later = fixtureCardBody(state.fixtures[1]).body;
+    out.pre = later.includes('Our men in this one') && later.includes('data-pcard="' + pid + '"') && !later.includes('STARTING XI');
+    $('[data-fx="7101"]').click();
+    const fx = $('#fxcClose').closest('.card');
+    $('#fxcClose').focus(); fx.scrollTop = 60;
+    const depth = history.length;
+    tick(1);
+    out.fixture = fx.querySelector('h2').textContent.includes('1–0') && fx.querySelector('h2').textContent.includes('31′')
+      && fx.textContent.includes('Scorers') && fx.scrollTop === 60 && document.activeElement.id === 'fxcClose'
+      && history.length === depth;
+    // A canonical sync replaces the fixtures outright, unlike the live tick.
+    const first = state.fixtures[0];
+    state.liveStats = null;
+    state.fixtures[0] = { ...first, hs: 2, fp: true };
+    render();
+    out.final = fx.querySelector('.gold').textContent === '2–0' && fx.querySelector('.tag').textContent === 'FT'
+      && !!fx.querySelector('.fx-yt');
+    state.fixtures[0] = first;
+    await back();
+    out.fixtureBack = !$('#fxcClose') && state.view === 'h2h';
+    $('[data-mu]').click();
+    const mu = $('#muOverlay .mu-card');
+    const matchScore = () => mu.querySelector('.fx-score').textContent;
+    const original = matchScore();
+    $('#muTable').click(); $('#muTable').focus(); mu.scrollTop = 80;
+    tick(2);
+    out.matchup = matchScore() !== original && matchScore() === $('[data-mu] .fx-score').textContent
+      && !mu.querySelector('.mu-pitch') && mu.scrollTop === 80 && document.activeElement.id === 'muTable';
+    mu.querySelector('[data-pcard]').click();
+    const top = $('#pcardOverlay');
+    $('#pcardClose').focus();
+    const stackedDepth = history.length;
+    tick(3);
+    out.stacked = top === [...document.querySelectorAll('.overlay')].at(-1) && document.activeElement.id === 'pcardClose'
+      && matchScore() === $('[data-mu] .fx-score').textContent && history.length === stackedDepth;
+    await back();
+    out.back = !$('#pcardOverlay') && mu.isConnected;
+    await back();
+    render();
+    out.back = out.back && !$('#muOverlay') && state.view === 'h2h' && ovDepth === 0;
+    state.fixtures[1].started = true;
+    out.double = state.fixtures.every(f => {
+      const body = fixtureCardBody(f).body;
+      return body.includes('Double gameweek') && !body.includes('data-pcard="' + pid + '"');
+    });
+    return out;
+  });
+  chk('Open fixture follows goals and minutes, keeping scroll, focus and Back', liveCards.fixture && liveCards.fixtureBack);
+  chk('Fixture waits for missing stats and picks up a replacement full-time feed', liveCards.pending && liveCards.final);
+  chk('Open matchup follows points and keeps the selected view, scroll and focus', liveCards.matchup);
+  chk('A player card stays on top and Back still closes one card at a time', liveCards.stacked && liveCards.back);
+  chk('Later kick-off still lists owned players after the gameweek starts', liveCards.pre);
+  chk('Double gameweek totals never masquerade as a single match', liveCards.double);
+  await cards.close();
+
   chk('N21: no uncaught page errors across all pages', allErrors.length === 0, allErrors.join(' | ').slice(0, 200));
 
   await browser.close();

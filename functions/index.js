@@ -895,11 +895,26 @@ ACTIONS.lineupSave = async ({ league, a, data, ctx, state, eng }) => {
   const squadIds = new Set(eng.squadAt(state, mid, gw).map(p => p.id));
   if (!xi.every(id => squadIds.has(id))) throw new HttpsError('invalid-argument', 'XI contains players not in the squad');
   if (!eng.xiValid(xi)) throw new HttpsError('invalid-argument', 'XI shape is illegal');
-  await db().ref().update({
-    [`${leagueBase(league)}/public/lineups/${mid}/${gw}`]: xi,
-    [`${leagueBase(league)}/public/lineups/${mid}/${gw}-t`]: Date.now(), // server clock: no wound-back phones
-  });
-  return { ok: true };
+  const savedAt = Date.now();
+  const pub = `${leagueBase(league)}/public`;
+  const update = {
+    [`${pub}/lineups/${mid}/${gw}`]: xi,
+    [`${pub}/lineups/${mid}/${gw}-t`]: savedAt,
+  };
+  // A substitution changes the XI and auto-sub order together. Older clients
+  // still send just the XI, which must leave the existing bench alone.
+  const benchSaved = data.benchPids !== undefined;
+  if (benchSaved) {
+    if (!Array.isArray(data.benchPids)) throw new HttpsError('invalid-argument', 'bad bench order');
+    const bench = intArray(data.benchPids, 'benchPids', 30);
+    const all = [...xi, ...bench];
+    if (all.length !== squadIds.size || new Set(all).size !== all.length || bench.some(id => !squadIds.has(id))) {
+      throw new HttpsError('invalid-argument', 'The squad has changed. Check your XI and bench before trying again.');
+    }
+    update[`${pub}/benchOrders/${mid}/${gw}`] = bench;
+  }
+  await db().ref().update(update);
+  return { ok: true, savedAt, benchSaved };
 };
 
 ACTIONS.benchOrder = async ({ league, a, data, state, eng, ctx }) => {
@@ -939,8 +954,10 @@ ACTIONS.watchlistSet = async ({ league, a, data, ctx }) => {
 ACTIONS.claimSet = async ({ league, a, data, eng, ctx, state }) => {
   const g = Number(data.gwIndex);
   const cur = eng.currentGwIndex();
-  if (!Number.isInteger(g) || Math.abs(g - cur) > 1) throw new HttpsError('invalid-argument', 'claims go in the current gameweek bucket');
-  const raw = toArr(data.claims);
+  if (!Number.isInteger(g) || g < 0 || g >= ctx.gameweeks.length || Math.abs(g - cur) > 1) throw new HttpsError('invalid-argument', 'claims go in the current gameweek bucket');
+  if (!Array.isArray(data.claims)) throw new HttpsError('invalid-argument', 'a waiver list is required');
+  if (data.replaceList && g !== cur) throw new HttpsError('failed-precondition', 'The gameweek has changed. Refresh your waiver list and try again.');
+  const raw = data.claims;
   if (raw.length > MAX_CLAIMS) throw new HttpsError('invalid-argument', `too many claims (max ${MAX_CLAIMS})`);
   // t identifies each LODGING, not just the pair — waiver cleanup matches on
   // it, so re-saving an identical {in,out} after a run planned is a NEW claim
@@ -975,7 +992,23 @@ ACTIONS.claimSet = async ({ league, a, data, eng, ctx, state }) => {
     uid = await uidForManager(league, mid);
     if (!uid) throw new HttpsError('failed-precondition', 'that manager has no account to hold claims');
   }
-  await db().ref(`${leagueBase(league)}/private/${uid}/claims/${g}`).set(claims);
+  const ref = db().ref(`${leagueBase(league)}/private/${uid}/claims`);
+  if (g === cur) {
+    // Every current-week edit is the entire visible list, older weeks first.
+    // Commit the replacement and retire those weeks in ONE validated write.
+    // Never touch a future list, including one already lodged on another device.
+    // The stamp sits beside the lists, so even the last withdrawal has a
+    // receipt. It cannot be mistaken for a gameweek by the resolver.
+    const savedAt = Date.now();
+    const patch = { claimsSavedAt: savedAt, [`claims/${g}`]: claims.length ? claims : null };
+    for (let i = 0; i < g; i++) patch[`claims/${i}`] = null;
+    await ref.parent.update(patch);
+    return { ok: true, replacedThrough: g, savedClaims: claims, savedAt };
+  }
+  // Old clients separately sent an unconditional clear even if the replacement
+  // was refused. It is now redundant on success and destructive on failure.
+  if (g < cur && !claims.length) return { ok: true, skipped: true };
+  await ref.child(String(g)).set(claims);
   return { ok: true };
 };
 

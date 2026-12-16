@@ -77,6 +77,7 @@ body {
 .nav-more-menu {
   position: absolute; top: calc(100% + 8px); right: 0; z-index: 80;
   min-width: 190px; padding: 8px; display: grid; gap: 3px;
+  overflow-y: auto; overscroll-behavior-y: contain;
   background: var(--card); border: 1px solid var(--line); border-radius: 12px;
   box-shadow: var(--shadow);
 }
@@ -422,7 +423,17 @@ tr[data-drag], .qrow[draggable] { cursor: grab; }
 .team-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 18px; padding: 14px 18px; }
 .team-controls select { min-width: 160px; }
 .lineup-row { user-select: none; }
-.lineup-row.benched { opacity: .45; }
+.lineup-row.benched { opacity: .78; }
+.lineup-row button.xi-chip {
+  appearance: none; cursor: pointer; border: 1px solid var(--line);
+  min-width: 52px; min-height: 32px; font-family: inherit; font-size: 11px;
+}
+.lineup-row button.xi-chip:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.lineup-row.is-selected { background: rgba(45,212,167,.1); opacity: 1; border-radius: 6px; }
+.lineup-row button.xi-chip[aria-pressed="true"] { background: var(--accent); color: var(--bg); }
+@media (max-width: 700px) {
+  .lineup-row button.xi-chip { min-height: 36px; padding: 2px 6px; }
+}
 .lineup-row.benched:hover, .lineup-row.starting:hover { background: rgba(45,212,167,.06); opacity: 1; }
 .xi-chip { font-size: 10px; font-weight: 800; letter-spacing: .5px; padding: 2px 8px; border-radius: 5px; background: var(--card2); color: var(--muted); margin-left: 6px; flex: none; }
 .lineup-row.starting .xi-chip { background: rgba(45,212,167,.18); color: var(--accent); }
@@ -1220,6 +1231,17 @@ tr.st-red .pname { color: #ff9c9c; }
    happened and are worth points; this is a forecast and must not read as one. */
 .sub-arrow.fc { opacity: .72; font-weight: 700; }
 
+/* Landscape phones: a sticky, wrapping header used to push the last More
+   destinations below the screen. Keep one row for tabs and scroll the menu. */
+@media (min-width: 701px) and (max-width: 1199px) and (max-height: 720px) {
+  .topbar { gap: 6px 12px; padding: 8px 12px; }
+  .brand-crest { width: 36px; height: 36px; }
+  .nav { order: 1; flex-basis: 100%; justify-content: center; }
+}
+@media (min-width: 701px) and (max-height: 720px) {
+  .nav-more-menu { max-height: calc(100vh - 128px); max-height: calc(100dvh - 128px); }
+}
+
 /* phones: stable app-style bottom navigation; secondary pages live under More */
 @media (max-width: 700px) {
   body { padding-bottom: 66px; }
@@ -1286,6 +1308,8 @@ tr.st-red .pname { color: #ff9c9c; }
   .nav-more-menu {
     position: fixed; left: 0; right: 0; top: auto;
     bottom: calc(64px + env(safe-area-inset-bottom)); min-width: 0;
+    max-height: calc(100vh - 72px);
+    max-height: calc(100dvh - 72px - env(safe-area-inset-bottom) - env(safe-area-inset-top));
     grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;
     padding: 14px 12px; border-radius: 18px 18px 0 0; border-bottom: none;
     box-shadow: 0 -12px 40px rgba(0,0,0,.55);

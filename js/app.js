@@ -412,7 +412,13 @@ function serverAct(action, data = {}) {
     .catch(e => { toast(serverErrorText(e)); throw e; });
   if (_serialActions.has(action)) {
     const previous = _actTails.get(action) || Promise.resolve();
-    const current = previous.catch(() => {}).then(dispatch);
+    // A second phone edit may be waiting behind a slow first one. Never
+    // dispatch that queued write under a different manager's credentials.
+    const uid = authUser?.uid, actor = whoami;
+    const current = previous.catch(() => {}).then(() => {
+      if (uid !== authUser?.uid || actor !== whoami) return refuse('Account changed. Check your team and try again.');
+      return dispatch();
+    });
     _actTails.set(action, current);
     const clear = () => { if (_actTails.get(action) === current) _actTails.delete(action); };
     current.then(clear, clear);
@@ -514,6 +520,8 @@ function applySharedSnapshot(data) {
   if (SYNC_OFF || demoMode) return;
   cloudKnown = true; // the server has now spoken — writes are safe from here
   if (!data) {
+    pendingLineups.clear();
+    confirmedLineups.clear();
     cloudHasData = false;
     // cloud league is empty. Only the commissioner's device may repopulate it;
     // everyone else treats empty cloud as the truth (so a deliberate reset sticks).
@@ -624,6 +632,7 @@ function applySharedSnapshot(data) {
      path never did. Now it does, so a feed mismatch degrades to a visible
      "#579 (unknown)" and an offer to reload, instead of a locked page. */
   if (stubMissingPlayers(state)) { staleSave = true; showStaleBar(); }
+  for (const [key, edit] of confirmedLineups) reconcileLineup(key, edit);
   // the moment the league goes to draft, every device goes to the console —
   // being left on the dashboard's GW1 card read as "it's broken" (Toby)
   if (state.phase === 'draft' && wasPhase !== 'draft') state.view = 'draft';
@@ -646,14 +655,26 @@ window.onSyncReadError = () => { if (document.getElementById('whoOverlay')) rend
 
 /* ----- auth + private data (v2) ----- */
 let _pendingPrivate;
+let privateClaimsOwner = null, claimsEchoAt = 0, claimsAwaitingAt = 0;
+const pendingClaims = new Map();
 function applyPrivateNode(node) {
   const mid = membership?.managerId;
   if (mid == null) return;
   state.autolists = { ...state.autolists, [mid]: toArr(node?.autolist) };
   state.watchlists = { ...state.watchlists, [mid]: toArr(node?.watchlist) };
-  const claims = {};
-  for (const [g, arr] of Object.entries(node?.claims || {})) claims[g] = { [mid]: toArr(arr) };
-  state.claims = claims;
+  // A private echo can trail the HTTPS receipt. Do not put last week's
+  // order back while waiting for the latest edit, even on an empty list.
+  const stamp = node?.claimsSavedAt || 0;
+  if (stamp >= claimsAwaitingAt || privateClaimsOwner !== mid) {
+    const claims = {};
+    for (const [g, arr] of Object.entries(node?.claims || {})) claims[g] = { [mid]: toArr(arr) };
+    const edit = pendingClaims.get(mid);
+    if (edit?.awaitingEcho && JSON.stringify(state.claims) !== JSON.stringify(claims)) pendingClaims.delete(mid);
+    state.claims = claims;
+    privateClaimsOwner = mid;
+    claimsEchoAt = stamp;
+    claimsAwaitingAt = 0;
+  }
   // the window list rides the same private node, and is read back the same way:
   // wholesale, so nobody else's blind list can linger on this device
   state.windowClaims = { [mid]: toArr(node?.windowClaims) };
@@ -678,6 +699,11 @@ window.onMembershipSnapshot = m => {
   if (membership) { ceremonyReportFailures = 0; reportCeremonyReady(); }
 };
 window.onAuthChanged = u => {
+  if (authUser?.uid !== u?.uid) {
+    pendingLineups.clear();
+    confirmedLineups.clear();
+    teamView.pitchSel = null;
+  }
   authUser = u;
   authResolved = true;
   // sync.js delivers auth before attaching this user's membership listener.
@@ -686,6 +712,10 @@ window.onAuthChanged = u => {
   membership = null;
   membershipResolved = !u;
   _pendingPrivate = undefined;
+  privateClaimsOwner = null;
+  claimsEchoAt = claimsAwaitingAt = 0;
+  pendingClaims.clear();
+  if (netOn()) state.claims = {};
   syncIdentity();
   render();
 };
@@ -3178,12 +3208,19 @@ function wdFinish() {
    into the current bucket — after which what you see is what runs. */
 const claimBuckets = () => Object.keys(state.claims || {}).map(Number).filter(g => g <= currentGwIndex()).sort((a, b) => a - b);
 function myClaims(mid) {
+  const edit = netOn() && pendingClaims.get(mid);
+  if (edit) return edit.list;
   const out = [];
   for (const g of claimBuckets()) out.push(...toArr(state.claims[g]?.[mid]));
   return out;
 }
 function setClaims(mid, arr) {
   const cur = currentGwIndex();
+  if (netOn() && mid === whoami && privateClaimsOwner !== mid) {
+    const why = 'Still loading your waiver list. Wait for it to appear before making changes.';
+    toast(why);
+    return Promise.resolve({ ok: false, why });
+  }
   // codes ride along so a lodged claim survives a feed id shift (Desk §3b)
   arr = toArr(arr).map(c => ({ ...c, inCode: PLAYER_BY_ID[c.in]?.code ?? null, outCode: PLAYER_BY_ID[c.out]?.code ?? null }));
   const stale = claimBuckets().filter(g => g !== cur && toArr(state.claims[g]?.[mid]).length);
@@ -3211,32 +3248,54 @@ function setClaims(mid, arr) {
     arr = arr.filter(c => !dead.some(d => d.c === c));
     toast(dropped, 6000);
   }
-  const before = JSON.parse(JSON.stringify(state.claims || {}));
-  // { ok, why }: a bare false could not carry the desk's reason, so the red
-  // sheet blamed the network for a refusal the league had explained (Tom and
-  // Pol, 16 Sept, both went looking at their own machines)
-  let confirmed = Promise.resolve({ ok: true, why: '' });
-  if (netOn()) {
-    const payload = arr.map(({ pending, t, ...c }) => c); // the server stamps what it accepts
-    confirmed = serverAct('claimSet', { gwIndex: cur, claims: payload, ...(mid !== whoami && { asManager: mid }) })
-      .then(() => ({ ok: true, why: '' }))
-      .catch(e => { state.claims = before; save(); render(); return { ok: false, why: e?.message || '' }; });
-    // consolidation: the rolled-over bucket empties in the same breath, so the
-    // private node ends up holding ONE list in ONE bucket. The server only
-    // reaches back one week, which is as far back as a live bucket can exist
-    // (every run consumes all buckets up to its day).
-    for (const g of stale) {
-      if (Math.abs(g - cur) <= 1) serverAct('claimSet', { gwIndex: g, claims: [], ...(mid !== whoami && { asManager: mid }) }).catch(() => {});
-    }
-    // the private snapshot echoes the authoritative list back
+  const applyList = list => {
+    for (const g of Object.keys(state.claims)) if (+g < cur && state.claims[g]) delete state.claims[g][mid];
+    (state.claims[cur] ||= {})[mid] = list;
+    save();
+  };
+  if (!netOn()) {
+    applyList(arr);
+    render();
+    return Promise.resolve({ ok: true, why: '', dropped });
   }
-  for (const g of stale) if (state.claims[g]) delete state.claims[g][mid];
-  (state.claims[cur] = state.claims[cur] || {})[mid] = netOn() ? arr.map(c => ({ ...c, pending: true })) : arr;
-  save(); render();
-  // the warning rides back with the answer: the Claim button's "Saved" line
-  // lands a moment later on the same toast and used to wipe it (Fable's
-  // review, 15 Oct 2026 — the very thing Toby and Tom were promised)
-  return confirmed.then(r => ({ ...r, dropped }));
+  // The resolver reads earlier weeks first. Replace the complete list in one
+  // request, including withdrawals. Never queue a separate clear on failure.
+  // Keep drafts out of local storage and strip stamps even on reorders.
+  const payload = arr.map(({ pending, t, ...c }) => c);
+  const edit = { list: payload.map(c => ({ ...c, pending: true })) };
+  const owner = authUser?.uid, actor = whoami;
+  pendingClaims.set(mid, edit);
+  render();
+  return serverAct('claimSet', { gwIndex: cur, claims: payload, replaceList: true, ...(mid !== whoami && { asManager: mid }) })
+    .then(result => {
+      if (!netOn() || authUser?.uid !== owner || whoami !== actor) return { ok: false, why: 'Your session changed. Check your waiver list.' };
+      if (result?.replacedThrough === cur && Array.isArray(result.savedClaims)) {
+        // An earlier success is the rollback point for a later rejected edit.
+        if (mid !== whoami || !result.savedAt || result.savedAt > claimsEchoAt) {
+          applyList(result.savedClaims);
+          if (mid === whoami) claimsAwaitingAt = result.savedAt || 0;
+        }
+      } else if (stale.length) {
+        const why = 'The league could not confirm the order of your carried-over claims. Refresh and check your list.';
+        toast(why, 6000);
+        return { ok: false, why };
+      } else {
+        // Older servers only acknowledge the call. Wait for the private echo
+        // before drawing the saved ticks, unless it arrived ahead of us.
+        edit.awaitingEcho = !payload.every((c, i) => {
+          const saved = state.claims[cur]?.[mid]?.[i];
+          return saved?.t && c.in === saved.in && c.out === saved.out;
+        }) || payload.length !== toArr(state.claims[cur]?.[mid]).length;
+      }
+      return { ok: true, why: '', dropped };
+    })
+    .catch(e => ({ ok: false, why: e?.message || '', dropped }))
+    .finally(() => {
+      if (pendingClaims.get(mid) === edit && !edit.awaitingEcho) {
+        pendingClaims.delete(mid);
+        if (netOn()) render();
+      }
+    });
 }
 // the claim did not reach the league — say so, in red, instead of a receipt
 /* `why` is the league's own words when it gave any. It used to be dropped on
@@ -3665,17 +3724,75 @@ function legalizeXI(start, squad) {
   return xi;
 }
 function autoXI(squad) { return legalizeXI([], squad); }
-// every manager-made XI change is time-stamped — the Committee sees edit
-// times, and an edit after kick-off (a wound-back phone clock) shows in red
-function saveLineup(mid, gw, xi) {
-  (state.lineups[mid] = state.lineups[mid] || {})[gw] = xi;
-  if (netOn()) {
-    // server stamps the -t with ITS clock (no wound-back phones) and re-checks
-    // ownership, shape and the deadline
-    serverAct('lineupSave', { gw, xi, ...(mid !== whoami && { asManager: mid }) }).catch(() => {});
+// My Team alone previews an edit. Scores, local storage and the next shared
+// snapshot always work from a confirmed side. A second swap can build on the
+// first even if another manager's update arrives between taps.
+const pendingLineups = new Map(), confirmedLineups = new Map();
+function sameSquad({ mid, gw, xi, benchPids }) {
+  const ids = new Set([...xi, ...benchPids]);
+  const squad = squadAt(mid, gw);
+  return ids.size === squad.length && squad.every(p => ids.has(p.id));
+}
+function teamSheet(mid, gw) {
+  const draft = netOn() && pendingLineups.get(`${mid}:${gw}`);
+  if (draft && sameSquad(draft)) return draft;
+  return { xi: lineupFor(mid, gw), benchPids: benchFor(mid, gw).map(p => p.id) };
+}
+function storeLineup({ mid, gw, xi, benchPids, savedAt }) {
+  (state.lineups[mid] ||= {})[gw] = xi;
+  state.lineups[mid][`${gw}-t`] = savedAt;
+  (state.benchOrders[mid] ||= {})[gw] = benchPids;
+}
+// The HTTPS receipt and the live socket can arrive in either order. Bridge
+// the gap only until the socket sees this stamp, a newer edit or a transfer.
+function reconcileLineup(key, edit) {
+  const seen = state.lineups[edit.mid]?.[`${edit.gw}-t`] || 0;
+  if (seen >= edit.savedAt || !sameSquad(edit)) confirmedLineups.delete(key);
+  else storeLineup(edit);
+}
+async function saveLineup(mid, gw, xi, benchPids = benchFor(mid, gw).map(p => p.id)) {
+  const edit = { mid, gw, xi, benchPids };
+  const receipt = () => toast(teamView.mid === mid && teamView.gw === gw
+    ? `Lineup saved — nothing else needed before ${fmtWhen(gwFrom(gw))}.`
+    : `GW${GAMEWEEKS[gw].n} lineup saved for ${teamName(mid)}.`);
+  if (!netOn()) {
+    storeLineup({ ...edit, savedAt: Date.now() });
+    save(); render(); receipt();
     return;
   }
-  state.lineups[mid][`${gw}-t`] = Date.now();
+  const key = `${mid}:${gw}`, uid = authUser?.uid, actor = whoami;
+  pendingLineups.set(key, edit);
+  render();
+  toast('Saving your XI and bench…');
+  let result;
+  try {
+    result = await serverAct('lineupSave', { gw, xi, benchPids, ...(mid !== whoami && { asManager: mid }) });
+  } catch {
+    // serverAct has already explained the failure. Drop this preview only,
+    // never restore an old whole snapshot over someone else's newer edit.
+    if (pendingLineups.get(key) === edit) {
+      pendingLineups.delete(key);
+      if (netOn()) render();
+    }
+    return;
+  }
+  if (!netOn() || authUser?.uid !== uid || whoami !== actor) {
+    if (pendingLineups.get(key) === edit) pendingLineups.delete(key);
+    return;
+  }
+  const complete = result?.ok === true && result.benchSaved === true && Number.isFinite(result.savedAt);
+  if (complete) {
+    const confirmed = { ...edit, savedAt: result.savedAt };
+    confirmedLineups.set(key, confirmed);
+    reconcileLineup(key, confirmed);
+    save();
+  }
+  if (pendingLineups.get(key) !== edit) return; // a newer swap is still saving
+  pendingLineups.delete(key);
+  render();
+  if (!complete) toast('The league did not confirm your bench order. Refresh and check your team.', 6000);
+  else if (state.lineups[mid]?.[`${gw}-t`] !== result.savedAt || !sameSquad(edit)) toast('Your team changed while saving. Check your XI and bench.', 6000);
+  else receipt();
 }
 function lineupStamp(mid, gwIdx) {
   const ts = state.lineups?.[mid]?.[`${gwIdx}-t`];
@@ -5613,7 +5730,8 @@ function syncHash() {
   const want = state.phase === 'setup'
     ? `#${SETUP_NAV.has(state.view) ? state.view : 'home'}`
     : `#${state.view}`;
-  if (location.hash === want) return;
+  // A direct link already occupies the first entry. Keep it for Back.
+  if (location.hash === want) { hashInit = true; return; }
   try {
     hashInit ? history.pushState(null, '', want) : history.replaceState(null, '', want);
   } catch { /* file:// — no history, no problem */ }
@@ -5928,6 +6046,7 @@ function render() {
   return inPass(renderPass);
 }
 function renderPass() {
+  if (state.view !== 'team') teamView.pitchSel = null;
   _chCache = null; // Cunthanger rebuilds its timeline once per pass
   applyMock(); // sandbox Simulation Chamber overlay — no-op everywhere else
   applyLiveStats(); // real-league live-match fast lane — no-op everywhere else
@@ -6019,6 +6138,8 @@ function renderPass() {
   renderKlaxons();
   cunthangerTakeover();
   refreshCunthangerTimelines();
+  document.getElementById('muOverlay')?.refreshScorecard();
+  document.getElementById('fxOverlay')?.refreshScorecard();
   if (typeof manageWakeLock === 'function') manageWakeLock(); // acquire/release as the draft starts/ends
   if (focusId) {
     const el = document.getElementById(focusId);
@@ -6264,6 +6385,13 @@ function renderNav() {
     nav.querySelectorAll('button[data-view]').forEach(b => b.onclick = () => { state.view = b.dataset.view; save(); render(); });
     return;
   }
+  // A live redraw can arrive halfway through choosing a destination. Keep the
+  // menu, its scroll position and keyboard focus only on the same page.
+  const oldMenu = nav.querySelector('.nav-more[open]');
+  const keepMenu = oldMenu && nav.querySelector('button.active')?.dataset.view === state.view
+    && nav.classList.contains('draft-nav') === (state.phase === 'draft');
+  const menuScroll = keepMenu ? oldMenu.querySelector('.nav-more-menu').scrollTop : 0;
+  const menuFocus = keepMenu && oldMenu.contains(document.activeElement) ? document.activeElement : null;
   nav.classList.remove('setup-nav');
   nav.classList.toggle('draft-nav', state.phase === 'draft');
   // attention dots — the app taps you on the shoulder when it needs you
@@ -6295,7 +6423,25 @@ function renderNav() {
       <summary${moreActive ? ' aria-current="page"' : ''}>${NAV_ICONS.more}<span class="nav-lbl-full">More</span><span class="nav-lbl-short">More</span>${moreDots ? `<span class="nav-dot" aria-label="${moreDots} item${moreDots === 1 ? '' : 's'} need attention">${moreDots}</span>` : ''}</summary>
       <div class="nav-more-menu">${more.map(button).join('')}</div>
     </details>`;
-  nav.querySelectorAll('button[data-view]').forEach(b => b.onclick = () => { state.view = b.dataset.view; save(); render(); });
+  const menu = nav.querySelector('.nav-more');
+  if (keepMenu) {
+    menu.open = true;
+    menu.querySelector('.nav-more-menu').scrollTop = menuScroll;
+    if (menuFocus) {
+      const target = menuFocus.dataset.view;
+      menu.querySelector(target ? `button[data-view="${target}"]` : 'summary')?.focus({ preventScroll: true });
+    }
+  }
+  menu.onkeydown = e => {
+    if (e.key !== 'Escape' || !menu.open) return;
+    e.preventDefault();
+    menu.open = false;
+    menu.querySelector('summary').focus({ preventScroll: true });
+  };
+  nav.querySelectorAll('button[data-view]').forEach(b => b.onclick = () => {
+    menu.open = false;
+    state.view = b.dataset.view; save(); render();
+  });
   // tapping anywhere else puts the More sheet away
   if (!window.__navMoreCloser) {
     window.__navMoreCloser = true;
@@ -9169,7 +9315,10 @@ function viewTeam() {
   if (teamView.gw == null) teamView.gw = planningGwIndex();
   const mid = teamView.mid, gw = teamView.gw;
   const squad = squadAt(mid, gw).sort((a, b) => POS_ORDER[a.pos] - POS_ORDER[b.pos] || rating(b) - rating(a));
-  const xi = lineupFor(mid, gw);
+  const key = `${mid}:${gw}`;
+  if (teamView.pitchKey !== key || !squad.some(p => p.id === teamView.pitchSel) || (!demoMode && gwHasStarted(gw))) teamView.pitchSel = null;
+  teamView.pitchKey = key;
+  const { xi, benchPids } = teamSheet(mid, gw);
   const counts = xiCounts(xi);
   const valid = xiValid(xi);
   // lineups lock at the gameweek deadline, like the real thing
@@ -9189,6 +9338,7 @@ function viewTeam() {
   }).join('') + `<span class="quota-pill ${xi.length === 11 ? 'full' : 'bad'}">XI ${xi.length}/11</span>`;
 
   const notMine = netOn() && whoami && whoami !== -1 && mid !== whoami;
+  const editable = !locked && canActFor(mid);
   return `
   ${notMine ? `<div class="card" style="margin-bottom:12px;border-color:var(--accent)"><p style="font-size:13px">&#128065;&#65039; You're looking at <b>${esc(teamName(mid))}</b> — ${esc(managerName(mid))}'s team${isCommissioner() ? '. Commissioner changes require confirmation.' : '. Look, don\'t touch.'} <button class="btn small" id="backToMine" style="margin-left:8px">Back to my team</button></p></div>` : ''}
   <div class="team-controls card">
@@ -9196,13 +9346,13 @@ function viewTeam() {
     <select id="teamGw" aria-label="Gameweek">${GAMEWEEKS.map((g, i) => `<option value="${i}" ${i === gw ? 'selected' : ''}>GW${g.n} — ${g.label}${i === curLabel ? ' (current)' : ''}${gwStatus(i) === 'final' ? ' ✓' : ''}</option>`).join('')}</select>
     <span class="tag">${locked ? (gwIsOver(gw) ? 'Gameweek finished — locked' : 'Deadline passed — locked') : `Lineup open — locks ${new Date(gwFrom(gw)).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}</span>
     <span class="tag">GW points: <b class="gold">&nbsp;${liveScoreHtml(mid, gw)}</b></span>
-    <span class="tag" style="font-weight:400">${lineupStamp(mid, gw)}</span>
+    <span class="tag" role="status" style="font-weight:400">${netOn() && pendingLineups.has(key) ? 'Saving XI and bench…' : lineupStamp(mid, gw)}</span>
     <button class="tag" id="stadiumBtn" style="cursor:pointer" title="Rename your stadium">&#127967; ${esc(stadium(mid))}</button>
     <button class="tag" id="clubBtn" style="cursor:pointer" title="Name, kit, sponsor, gaffer, rival — the club office">${kitSvg(mid, 14)} Club office</button>
     ${gafferChip(mid)}
   </div>
   <div class="card" style="margin-bottom:18px">
-    <h2 style="display:flex;align-items:center;gap:10px">The pitch <span class="muted pitch-hint" style="font-weight:400;font-size:12px">tap two players in a line to swap them — left back goes left</span>
+    <h2 style="display:flex;align-items:center;gap:10px">The pitch ${editable && !notMine ? '<span class="muted pitch-hint" style="font-weight:400;font-size:12px">tap two players in a line to swap them — left back goes left</span>' : ''}
       ${(() => {
         const opp = pairingsFor(gw).find(pr => pr.includes(mid));
         return opp ? `<button class="btn ghost small" id="showOpp" style="margin-left:auto">${teamView.showOpp ? 'Hide' : 'Show'} opponent</button>` : '';
@@ -9278,7 +9428,7 @@ function viewTeam() {
     </div>
     <div class="bench-strip">
       <span class="muted" style="font-size:11px;font-weight:700;align-self:center">BENCH</span>
-      ${benchFor(mid, gw).map((p, k) => `
+      ${benchPids.map(id => PLAYER_BY_ID[id]).map((p, k) => `
         <div class="pitch-chip benched ${statusClass(p)} ${teamView.pitchSel === p.id ? 'sel' : ''}" ${chipAttrs(p)} title="Auto-sub priority ${k + 1} — leftmost comes on first">
           <span class="tag" style="font-size:9px;padding:1px 5px">${k + 1}</span>
           ${info(p)}
@@ -9290,11 +9440,12 @@ function viewTeam() {
     </div>`;
     })()}
     ${teamView.showOpp && pairingsFor(gw).find(pr => pr.includes(mid)) ? '</div></div>' : ''}
-    <p class="muted" style="font-size:11px;margin-top:6px"><b>Tap two players to swap them.</b> Bench order = auto-sub order, leftmost first. &#9432; for stats.</p>
+    <p class="muted" style="font-size:11px;margin-top:6px">${editable && !notMine ? '<b>Tap two players to swap them.</b> ' : ''}Bench order = auto-sub order, leftmost first. ${notMine ? 'Tap a player' : '&#9432;'} for stats.</p>
   </div>
   <div class="draft-layout">
     <div class="card">
-      <h2>Starting XI — GW${GAMEWEEKS[gw].n} <span class="muted" style="font-weight:400">(tap to swap)</span></h2>
+      <h2>Starting XI — GW${GAMEWEEKS[gw].n}</h2>
+      ${editable ? '<p class="muted" style="font-size:12px;margin:-6px 0 10px">Tap two names to swap. Tap a shirt for stats.</p>' : ''}
       <div class="quota-bar">${countsBar}</div>
       ${!valid ? '<p class="warn">Invalid XI — fix the highlighted limits. Scoring uses whoever is listed, but sort it out before kickoff.</p>' : ''}
       ${['GK', 'DF', 'MF', 'FW'].map(pos => `
@@ -9302,13 +9453,14 @@ function viewTeam() {
         ${squad.filter(p => p.pos === pos).map(p => {
           const starting = xi.includes(p.id);
           const pts = gwPlayerPoints(p.id, gw);
-          return `<div class="squad-row lineup-row ${statusClass(p)} ${starting ? 'starting' : 'benched'}" data-toggle="${p.id}" ${locked ? '' : 'style="cursor:pointer"'}>
+          return `<div class="squad-row lineup-row ${statusClass(p)} ${starting ? 'starting' : 'benched'}${teamView.pitchSel === p.id ? ' is-selected' : ''}" data-toggle="${p.id}" ${editable ? 'style="cursor:pointer"' : ''}>
             <span class="shirt-no" data-num="${p.id}" title="Click to assign a squad number">${shirtNum(mid, p.id)}</span>
             <span class="pos-badge pos-${p.pos}">${p.pos}</span>${kitImg(p.team, p.pos === 'GK', p)}
-            <span><span data-pcard="${p.id}" style="cursor:pointer" title="Tap for stats">${esc(p.name)}</span> ${statusChip(p)}</span>
+            <span><span class="lineup-name" ${editable ? '' : `data-pcard="${p.id}" style="cursor:pointer" title="Tap for stats"`}>${esc(p.name)}</span> ${statusChip(p)}</span>
             <span class="muted" style="font-size:11.5px">${esc(p.club)}</span>
             <span class="sp-pts ${pts > 0 ? 'gold' : 'muted'}">${pts}</span>
-            <span class="xi-chip">${starting ? 'XI' : 'bench'}</span>
+            ${!editable ? `<span class="xi-chip">${starting ? 'XI' : 'bench'}</span>`
+              : `<button type="button" class="xi-chip" aria-label="Swap ${esc(p.name)}" aria-pressed="${teamView.pitchSel === p.id}">${teamView.pitchSel === p.id ? 'Selected' : starting ? 'XI' : 'bench'}</button>`}
           </div>`;
         }).join('')}`).join('')}
     </div>
@@ -9480,28 +9632,6 @@ function bindTeam() {
   if (btm) btm.onclick = () => { teamView.mid = whoami; teamView.transferOut = null; render(); };
   $('#teamGw').onchange = e => { teamView.gw = +e.target.value; render(); };
   const gw = teamView.gw, mid = teamView.mid;
-  if (demoMode || !gwHasStarted(gw)) {
-    document.querySelectorAll('[data-toggle]').forEach(row => row.onclick = () => {
-      if (!actGuard(mid, 'lineup')) return;
-      const pid = +row.dataset.toggle;
-      const xi = [...lineupFor(mid, gw)];
-      const i = xi.indexOf(pid);
-      if (i >= 0) {
-        // don't let a removal drop you below a position minimum
-        const pos = PLAYER_BY_ID[pid].pos;
-        if (xiCounts(xi)[pos] <= XI_RULES[pos][0]) { toast(`You need at least ${XI_RULES[pos][0]} ${pos} in your XI`); return; }
-        xi.splice(i, 1);
-      } else {
-        if (xi.length >= 11) { toast('XI is full — bench someone first'); return; }
-        const pos = PLAYER_BY_ID[pid].pos;
-        if (xiCounts(xi)[pos] >= XI_RULES[pos][1]) { toast(`Max ${XI_RULES[pos][1]} ${pos} in the XI — the shape won't allow it`); return; }
-        xi.push(pid);
-      }
-      saveLineup(mid, gw, xi);
-      save(); render();
-      toast(`Lineup saved — nothing else needed before ${fmtWhen(gwFrom(gw))}.${gwHasStarted(gw) ? ' (This gameweek is already locked though.)' : ''}`);
-    });
-  }
   const so = $('#showOpp');
   if (so) so.onclick = () => { teamView.showOpp = !teamView.showOpp; render(); };
   // --- stadium naming ---
@@ -9526,7 +9656,14 @@ function bindTeam() {
   const pitchSwap = (pidA, pidB) => {
     if (pidA === pidB) return;
     const a = PLAYER_BY_ID[pidA], b = PLAYER_BY_ID[pidB];
-    const xi2 = [...lineupFor(mid, gw)];
+    const sheet = teamSheet(mid, gw);
+    const xi2 = [...sheet.xi], bo = [...sheet.benchPids];
+    if (![pidA, pidB].every(pid => xi2.includes(pid) || bo.includes(pid))) {
+      teamView.pitchSel = null;
+      render();
+      toast('The squad has changed. Pick two players again.');
+      return;
+    }
     const ia = xi2.indexOf(pidA), ib = xi2.indexOf(pidB);
     if (ia >= 0 && ib >= 0) {
       // both on the pitch: arrange within a line
@@ -9541,36 +9678,41 @@ function bindTeam() {
       if (!xiValid(trial)) { toast('That substitution breaks the XI shape (1 GK, 3–5 DF, 2–5 MF, 1–3 FW)'); return; }
       xi2[inIdx] = offPid;
       // the departing starter inherits the incoming sub's bench slot
-      setBenchOrder(mid, gw, benchFor(mid, gw).map(p => p.id === offPid ? onPid : p.id));
+      bo[bo.indexOf(offPid)] = onPid;
     } else {
       // two bench players: swap their auto-sub priority
-      const bo = benchFor(mid, gw).map(p => p.id);
       const ka = bo.indexOf(pidA), kb = bo.indexOf(pidB);
       if (ka < 0 || kb < 0) return;
       [bo[ka], bo[kb]] = [bo[kb], bo[ka]];
-      setBenchOrder(mid, gw, bo);
-      teamView.pitchSel = null;
-      save(); render();
-      return;
     }
-    saveLineup(mid, gw, xi2);
     teamView.pitchSel = null;
-    save(); render();
-    toast(`Lineup saved — nothing else needed before ${fmtWhen(gwFrom(gw))}.${gwHasStarted(gw) ? ' (This gameweek is already locked though.)' : ''}`);
+    saveLineup(mid, gw, xi2, bo);
   };
   const pitchGuard = () => {
     if (!demoMode && gwHasStarted(gw)) { toast('Lineup is locked for this gameweek'); return false; }
     return actGuard(mid, 'lineup');
   };
+  // The list and pitch share one selection. A first tap must never send a
+  // short XI, which the league would reject and the display would auto-fill.
+  const selectPlayer = pid => {
+    if (!pitchGuard()) return;
+    if (teamView.pitchSel == null) { teamView.pitchSel = pid; render(); return; }
+    if (teamView.pitchSel === pid) { teamView.pitchSel = null; render(); return; }
+    pitchSwap(teamView.pitchSel, pid);
+  };
+  document.querySelectorAll('[data-toggle]').forEach(row => {
+    row.onclick = e => {
+      const pid = +row.dataset.toggle;
+      selectPlayer(pid);
+      // Each tap redraws the list. Keep the keyboard on the same player.
+      if (e.detail === 0 && e.target.matches('button.xi-chip')) {
+        document.querySelector(`[data-toggle="${pid}"] button.xi-chip`)?.focus({ preventScroll: true });
+      }
+    };
+  });
   let dragPid = null;
   document.querySelectorAll('[data-pitch]').forEach(chip => {
-    chip.onclick = () => {
-      if (!pitchGuard()) return;
-      const pid = +chip.dataset.pitch;
-      if (teamView.pitchSel == null) { teamView.pitchSel = pid; render(); return; }
-      if (teamView.pitchSel === pid) { teamView.pitchSel = null; render(); return; }
-      pitchSwap(teamView.pitchSel, pid);
-    };
+    chip.onclick = () => selectPlayer(+chip.dataset.pitch);
     chip.ondragstart = e => {
       if (!pitchGuard()) { e.preventDefault(); return; }
       dragPid = +chip.dataset.pitch;
@@ -10001,6 +10143,8 @@ function viewTransfers() {
         ? `<p class="muted claim-status" style="font-size:12px;margin-bottom:8px">&#10003; All ${claims.length} on this list are saved with the league.</p>`
         : `<p class="warn claim-status">${claims.filter(c => !c.t).length} request${claims.filter(c => !c.t).length === 1 ? '' : 's'} not yet confirmed by the league. If this doesn’t clear in a few seconds, check your connection and refresh.</p>`) : ''}
       ${claims.length ? claimRows
+        : netOn() && pendingClaims.has(mid) ? '<p class="warn claim-status" role="status">Withdrawing your last request…</p>'
+        : netOn() && mid === whoami && privateClaimsOwner !== mid ? '<p class="muted claim-status" role="status">Loading your waiver list…</p>'
         : `<p class="muted" style="font-size:12px;margin-bottom:8px">Nothing on the list. Sign a player who's <b>on waivers</b> in the Trough and he joins your waiver list.</p>`}
       ${movesBlock}
     </div>`;
@@ -14184,10 +14328,32 @@ function playoffCard() {
 
 /* ----- head-to-head ----- */
 /* ----- fixture matchup: side-by-side pitches, Draft Fantasy style ----- */
+// Match cards sit outside #main. Repaint in place when the scores move,
+// leaving the reader's place, any player card on top and phone Back alone.
+function drawScorecard(id, shell, html) {
+  let ov = document.getElementById(id);
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = id;
+    ov.className = 'overlay';
+    ov.innerHTML = shell;
+    document.body.appendChild(ov);
+    pushOvState();
+  }
+  if (ov.scorecardHtml === html) return ov;
+  const card = ov.firstElementChild;
+  const { scrollTop, scrollLeft } = card;
+  const active = document.activeElement;
+  const focus = card.contains(active) ? (active.id ? '#' + CSS.escape(active.id) : '.fx-yt') : null;
+  card.innerHTML = html;
+  ov.scorecardHtml = html;
+  if (focus) card.querySelector(focus)?.focus({ preventScroll: true });
+  card.scrollTop = scrollTop;
+  card.scrollLeft = scrollLeft;
+  return ov;
+}
 let muView = 'pitch';
 function showMatchup(a, b, i) {
-  const reopening = !!$('#muOverlay'); // pitch/table toggle re-renders in place
-  $('#muOverlay')?.remove();
   const started = gwStatus(i) !== 'upcoming';
   const effInfo = {};
   // pending: the sub hasn't been awarded yet, but his club is finished and the
@@ -14242,10 +14408,7 @@ function showMatchup(a, b, i) {
     <p style="text-align:center;font-size:10.5px;margin:-2px 0 4px">${lineupStamp(mid, i)}</p>
     ${muView === 'pitch' ? sidePitch(mid) : sideTable(mid)}
   </div>`;
-  const ov = document.createElement('div');
-  ov.id = 'muOverlay';
-  ov.className = 'overlay';
-  ov.innerHTML = `<div class="card mu-card">
+  const ov = drawScorecard('muOverlay', '<div class="card mu-card"></div>', `
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
       <div class="pool-controls" style="margin:0">
         <button class="btn small ${muView === 'pitch' ? '' : 'ghost'}" id="muPitch">Pitch</button>
@@ -14264,12 +14427,11 @@ function showMatchup(a, b, i) {
     ${adStrip(a * 1009 + b * 31 + i, 4, a)}
     <div class="mu-grid">${side(a)}${side(b)}</div>
     <p class="venue-line" style="margin-top:8px">${esc(chantFor(a, b, i))}</p>
-  </div>`;
+  `);
+  ov.refreshScorecard = () => showMatchup(a, b, i);
   ov.onclick = e => { if (e.target === ov || e.target.id === 'muClose') closeOv(ov); };
   ov.querySelector('#muPitch').onclick = e => { e.stopPropagation(); muView = 'pitch'; showMatchup(a, b, i); };
   ov.querySelector('#muTable').onclick = e => { e.stopPropagation(); muView = 'table'; showMatchup(a, b, i); };
-  document.body.appendChild(ov);
-  if (!reopening) pushOvState(); // phone back button closes the matchup, not the site
 }
 let h2hView = { gw: null };
 function bindH2H() {
@@ -15797,8 +15959,14 @@ function fixtureCardBody(f) {
   const ownTag = pid => ownedBy[pid] != null ? ` <span class="muted" style="font-size:10.5px">(${esc(teamName(ownedBy[pid]))})</span>` : '';
   const side = club => {
     const rows = [];
-    if (ev) {
-      const played = PLAYERS.filter(p => p.team === club && ev.playerStats?.[p.id]?.min > 0)
+    // A gameweek can be under way hours before THIS match kicks off.
+    if (f.started) {
+      // The player rows have no fixture IDs. Once a club's second match
+      // starts, never credit the whole week's goals and minutes to each one.
+      if (teamFixturesInGw(club, f.gw).filter(x => x.started).length > 1) {
+        return '<p class="muted" style="font-size:12px">Double gameweek. The player totals cover both matches, so we can’t show them separately.</p>';
+      }
+      const played = PLAYERS.filter(p => p.team === club && ev?.playerStats?.[p.id]?.min > 0)
         .map(p => ({ p, s: ev.playerStats[p.id] }));
       const line = (list, icon, label) => list.length
         ? `<div class="lrow" style="font-size:12.5px">${icon} <b>${label}</b>&nbsp; ${list.map(({ p, s, n }) => `${pname(p)}${n > 1 ? ` ×${n}` : ''}${ownTag(p.id)}`).join(', ')}</div>` : '';
@@ -15830,7 +15998,7 @@ function fixtureCardBody(f) {
       } else if (bench.length) {
         rows.push(`<div class="ms-row"><span class="pos-chip">SUB</span><span>${bench.map(({ p, s }) => `${pname(p)} <span class="muted">&#8618; ${s.min}'</span>${ownTag(p.id)}`).join(' &middot; ')}</span></div>`);
       }
-      if (!played.length) rows.push('<p class="muted" style="font-size:12px">No one on the pitch yet.</p>');
+      if (!played.length) rows.push('<p class="muted" style="font-size:12px">Waiting for the match details.</p>');
     } else {
       const owned = PLAYERS.filter(p => p.team === club && ownedBy[p.id] != null);
       rows.push(owned.length
@@ -15852,15 +16020,12 @@ function showFixtureCard(fxId) {
   const f = state.fixtures.find(x => x.id === fxId);
   if (!f) return;
   const { score, status, body } = fixtureCardBody(f);
-  const ov = document.createElement('div');
-  ov.className = 'overlay';
-  ov.innerHTML = `<div class="card" style="max-width:460px;width:94%;max-height:86vh;overflow-y:auto">
+  const ov = drawScorecard('fxOverlay', '<div class="card" style="max-width:460px;width:94%;max-height:86vh;overflow-y:auto"></div>', `
     <h2 style="text-align:center">${flagImg(f.home)} ${esc(f.home)} <span class="gold">${score}</span> ${esc(f.away)} ${flagImg(f.away)} <span class="tag">${status}</span></h2>
     ${body}
     <div style="text-align:center;margin-top:12px"><button class="btn ghost small" id="fxcClose">Close</button></div>
-  </div>`;
-  document.body.appendChild(ov);
-  pushOvState();
+  `);
+  ov.refreshScorecard = () => showFixtureCard(fxId);
   ov.onclick = e => { if (e.target === ov) closeOv(ov); };
   ov.querySelector('#fxcClose').onclick = () => closeOv(ov);
 }
@@ -16543,8 +16708,8 @@ document.addEventListener('click', e => {
   // search-result action buttons sit inside a data-pcard row — their click is
   // a navigation, not a card-open; let the palette's own handler take it
   if (e.target.closest?.('[data-gsact], [data-compare]')) return;
-  // mid-swap on your own pitch: the tap completes the swap instead of opening the card
-  if (state.view === 'team' && teamView.pitchSel != null && e.target.closest?.('[data-pitch]')) return;
+  // The shirt in the list and the pitch info button always mean stats.
+  // Opening either during a swap must never send a substitution.
   e.preventDefault();
   e.stopPropagation();
   showPlayerCard(+t.dataset.pcard);

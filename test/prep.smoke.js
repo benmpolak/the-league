@@ -421,11 +421,19 @@ const chk = (name, ok, detail = '') => {
   chk('P8f projected points: fixture-count aware, in the column menu', p8f.one > 0 && p8f.ratio && p8f.inMenu && p8f.inMetrics, JSON.stringify(p8f));
 
   // ---- P8c: fixture-difficulty tints read the new 1–5 strength scale
-  const p8c = await page.evaluate(() => ({
-    hard: fdrCls('Liverpool'), easy: fdrCls('Hull City'), mid: fdrCls('Everton'),
-  }));
-  chk('P8c FDR tints fire on the 26/27 1–5 strength scale',
-    p8c.hard === 'fdr-hard' && p8c.easy === 'fdr-easy' && p8c.mid === '', JSON.stringify(p8c));
+  // Hull moved from 2 to 3 in December. A change in form should change the
+  // colour, not break the build. Exercise both sides of each threshold.
+  const p8c = await page.evaluate(() => {
+    const club = '__fixture_colour_probe__';
+    try {
+      return [0, 1, 2, 3, 4, 5, 1100, 1180, 1240].map(str => {
+        TEAM_BY_NAME[club] = { str };
+        return fdrCls(club);
+      });
+    } finally { delete TEAM_BY_NAME[club]; }
+  });
+  chk('P8c FDR tints follow the 26/27 strength scale and legacy cut-offs',
+    JSON.stringify(p8c) === JSON.stringify(['', 'fdr-easy', 'fdr-easy', '', 'fdr-hard', 'fdr-hard', 'fdr-easy', '', 'fdr-hard']), JSON.stringify(p8c));
 
   // ---- P8d: the projected playoff bracket lives under the League Table
   // (Marc, 9 Aug: it is seeded straight off the table, so it belongs beside it

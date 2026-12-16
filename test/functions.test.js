@@ -215,6 +215,27 @@ const SB = 'the-league-sandbox';
   const t1 = (await db.ref(`v2/leagues/${LG}/public/lineups/1/2-t`).get()).val();
   chk('lineup timestamp is server-stamped', typeof t1 === 'number' && Math.abs(Date.now() - t1) < 60_000);
 
+  {
+    const bench = sq1.filter(id => !legalXI.includes(id)).reverse();
+    const save = benchPids => T.mutate(LG, 'lineupSave', { gw: 2, xi: legalXI, benchPids }, tok1);
+    const saved = await save(bench);
+    const team = async () => {
+      const pub = (await db.ref(`v2/leagues/${LG}/public`).get()).val();
+      return [pub.lineups[1][2], pub.lineups[1]['2-t'], pub.benchOrders?.[1]?.[2]];
+    };
+    const before = await team();
+    chk('one save confirms the exact XI, timestamp and bench order',
+      saved.result?.benchSaved && JSON.stringify(before) === JSON.stringify([legalXI, saved.result.savedAt, bench]), JSON.stringify(saved.error));
+    for (const bad of [null, bench.slice(1), [bench[1], ...bench.slice(1)], [legalXI[0], ...bench.slice(1)], [999999, ...bench.slice(1)]]) {
+      const attempt = await T.mutate(LG, 'lineupSave', { gw: 2, xi: [...legalXI].reverse(), benchPids: bad }, tok1);
+      chk('bad bench rejects the whole edit, leaving the XI, stamp and order intact',
+        attempt.error?.status === 'INVALID_ARGUMENT' && JSON.stringify(await team()) === JSON.stringify(before), JSON.stringify(bad));
+    }
+    const legacy = await T.mutate(LG, 'lineupSave', { gw: 2, xi: legalXI }, tok1);
+    chk('existing clients can still save the XI alone without losing the bench',
+      legacy.result?.benchSaved === false && JSON.stringify((await team())[2]) === JSON.stringify(bench));
+  }
+
   /* ---------------- trough signings: waivers gate + races ---------------- */
   // GW2 has started and no waiver run has happened: everyone is on waivers
   const freeMFs = freeOf('MF');
@@ -282,6 +303,32 @@ const SB = 'the-league-sandbox';
   await T.mutate(LG, 'waiverControl', { mode: 'auto' }, tok1);
   const prize = freeOf('FW')[0];
   const curGw = 1; // engine currentGwIndex on the synthetic calendar (GW2 = index 1)
+  {
+    const ref = db.ref(`v2/leagues/${LG}/private/${members[1].uid}/claims`);
+    const out = await dropMine(1, 'FW');
+    const pair = { in: prize, out };
+    const old = { ...pair, t: 42 }, future = { ...pair, t: 88 };
+    await ref.set({ 0: [old], 2: [future] });
+    const replace = (claims, gwIndex = curGw) => T.mutate(LG, 'claimSet', { gwIndex, claims, replaceList: true }, tok1);
+    const bad = await replace([{ in: 999999, out }]);
+    const moved = await replace([], 0);
+    const missing = await replace(null);
+    await T.mutate(LG, 'claimSet', { gwIndex: 0, claims: [] }, tok1); // unconditional cleanup from a cached client
+    chk('rejected rollover, week change and legacy cleanup all preserve the original',
+      bad.error && moved.error && missing.error && (await ref.child('0/0/t').get()).val() === 42 && !(await ref.child('1').get()).exists());
+    const result = await replace([pair]);
+    const stored = (await ref.get()).val();
+    chk('a single replacement retires the old list and leaves next week alone',
+      result.result?.replacedThrough === curGw && !stored[0] && stored[1]?.length === 1 && stored[1][0].in === prize
+      && stored[1][0].t === result.result.savedClaims[0].t && stored[2]?.[0]?.t === 88, JSON.stringify(result.error));
+    await ref.child('0').set([old]);
+    const cleared = await replace([]);
+    const left = (await ref.get()).val();
+    chk('withdrawing the final claim clears only live weeks', !cleared.error && !left[0] && !left[1] && left[2]?.[0]?.t === 88);
+    chk('a withdrawal has its own receipt even with no claims left in the live weeks',
+      Number.isFinite(cleared.result?.savedAt) && (await ref.parent.child('claimsSavedAt').get()).val() === cleared.result.savedAt);
+    await ref.remove();
+  }
   for (const [mid, tok] of [[1, tok1], [2, tok2], [3, tok3]]) {
     const out = await dropMine(mid, 'FW');
     const r = await T.mutate(LG, 'claimSet', { gwIndex: curGw, claims: [{ in: prize, out }] }, tok);

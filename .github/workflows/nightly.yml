@@ -24,6 +24,9 @@ concurrency:
 
 jobs:
   browser:
+    # Beta mirrors this file and tests the same local build. Run the schedule
+    # once on main, but keep manual diagnostics available on either repo.
+    if: github.repository == 'benmpolak/the-league' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
