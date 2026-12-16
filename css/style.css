@@ -1258,7 +1258,10 @@ tr.st-red .pname { color: #ff9c9c; }
 
 /* phones: stable app-style bottom navigation; secondary pages live under More */
 @media (max-width: 700px) {
-  body { padding-bottom: 66px; }
+  /* Keep focused controls and in-page links above the fixed phone tabs. */
+  html { scroll-padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+  html:has(.basket-bar) { scroll-padding-bottom: calc(144px + env(safe-area-inset-bottom)); }
+  body { padding-bottom: calc(66px + env(safe-area-inset-bottom)); }
   main { padding: 16px 10px 80px; }
   .card { padding: 14px; }
   /* the pitch must read as a formation: rows NEVER wrap — a back four

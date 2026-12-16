@@ -66,12 +66,24 @@ const base = process.env.TEST_BASE_URL || 'http://localhost:8125';
     assert.equal(dash.stale, false, 'the old stacked nudges are gone');
     assert.equal(dash.feedTile, true, 'the feed tile stays on the dashboard by default');
     // the paper leads and opens; afterwards the line points at the Media tab
-    await page.click('#gzNudge');
+    // Phone tabs cover the bottom of the viewport. Even the smallest scroll
+    // that reveals the link must leave the whole tap target above those tabs.
+    const tapNudge = async selector => {
+      const clear = await page.$eval(selector, el => {
+        el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+        const rect = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return rect.bottom <= document.querySelector('#nav').getBoundingClientRect().top && el.contains(hit);
+      });
+      assert.ok(clear, selector + ' clears the fixed phone navigation');
+      await page.click(selector);
+    };
+    await tapNudge('#gzNudge');
     assert.ok(await page.$('.gazette-room'), 'the line opens the paper while it is unread');
     await page.evaluate(() => { document.querySelectorAll('.overlay').forEach(o => o.remove()); render(); });
     assert.equal(await page.$('#gzNudge'), null);
     assert.match(await page.$eval('#mediaNudge', b => b.textContent), /Waiting in Media: two press conferences/);
-    await page.click('#mediaNudge');
+    await tapNudge('#mediaNudge');
     const media = await page.evaluate(() => ({
       view: state.view,
       order: [...document.querySelectorAll('#main .ch-tile-press, #main .club-inbox, #main .ch-room-inline')].map(e => e.className.split(' ').find(c => /ch-tile-press|club-inbox|ch-room-inline/.test(c))),
