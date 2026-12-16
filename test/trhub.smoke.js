@@ -66,6 +66,56 @@ const chk = (name, ok, detail = '') => {
     };
   });
 
+  // The sticky Sign column must not cover Compare, Watch or the rating.
+  // Check actual hit targets, including the wider control in basket mode.
+  const checkTransfers = async (page, width) => {
+    const checks = await page.evaluate(() => {
+      state.view = 'dash'; render();
+      document.querySelector('[data-goto="transfers"][data-trstart]').click();
+      const shortcut = state.view === 'transfers' && transfersView.tab === 'trough';
+      state.waiverMeta = { ...state.waiverMeta, control: 'open' };
+      transfersView.scope = 'free'; transfersView.out = null; transfersView.q = ''; render();
+      const targets = sel => {
+        const row = document.querySelector('#trResults ' + sel)?.closest('tr');
+        if (!row) return false;
+        row.scrollIntoView({ block: 'center', behavior: 'instant' });
+        const left = row.querySelector('.act').getBoundingClientRect().left;
+        return row.querySelector('.pcell').getBoundingClientRect().right <= left + 1
+          && row.querySelector('[data-stat]').getBoundingClientRect().right <= left + 1
+          && [sel, '[data-watch]', '[data-compare]'].every(s => {
+            const btn = row.querySelector(s), r = btn.getBoundingClientRect();
+            return r.width >= 26 && r.right <= innerWidth && btn.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+          });
+      };
+      const regular = targets('[data-trin]');
+      const free = [...document.querySelectorAll('#trResults [data-trin]')].slice(0, 2).map(x => +x.dataset.trin);
+      const squad = squadAt(whoami, transferGw());
+      const lines = free.map((id, k) => ({ in: id, out: squad[k].id, t: k + 1 }));
+      transfersView.basket = [lines[0]]; render();
+      const basket = targets('[data-trbasket]');
+      transfersView.basket = [];
+      Date.now = () => Date.parse('2027-01-12T12:00:00Z');
+      state.draftPool = { window: 'january-2027', at: Date.now(), ids: squad.map(p => p.id) };
+      state.windowClaims = { [whoami]: lines };
+      state.claims = { [currentGwIndex()]: { [whoami]: lines } };
+      const fits = tab => {
+        transfersView.tab = tab; render();
+        const rows = [...document.querySelectorAll('.claim-priority')];
+        return rows.length === 2 && rows.every(row => {
+          const rect = row.getBoundingClientRect();
+          const actions = [...row.querySelectorAll('.claim-btns button')];
+          return row.scrollWidth <= row.clientWidth + 1 && rect.right <= innerWidth
+            && actions.length === 3 && actions.every(b => {
+              const r = b.getBoundingClientRect();
+              return r.width >= 28 && r.right <= rect.right + 1 && r.bottom < rect.bottom;
+            });
+        });
+      };
+      return { shortcut, regular, basket, weekly: fits('claims'), windowList: fits('window') };
+    });
+    for (const [name, pass] of Object.entries(checks)) chk(width + 'px transfer controls ' + name, pass);
+  };
+
   for (const w of [390, 320]) {
     const page = await open({ width: w, height: 760, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
     const r = await read(page);
@@ -94,6 +144,7 @@ const chk = (name, ok, detail = '') => {
       chk('and the basket is still offered on the Sign sheet', sheet.none || /Basket it/.test(sheet.alt), JSON.stringify(sheet));
       await page.evaluate(() => { try { localStorage.removeItem(`${LS_NS}-basket-tip-off`); } catch {} });
     }
+    await checkTransfers(page, w);
     await page.close();
   }
 
@@ -103,6 +154,7 @@ const chk = (name, ok, detail = '') => {
   chk('laptop: both chips, as before', L.chips.length === 2 && /acting as/.test(L.chips[0]) && /deals land in/.test(L.chips[1]), JSON.stringify(L.chips));
   chk('laptop: the status keeps its pills', L.statusTags.length > 0 && L.statusTags.every(b => b !== '0px'), L.statusTags.join());
   chk('laptop: the empty waiver line reads in full', L.wl && L.wlMore && L.wlBtn);
+  await checkTransfers(lap, 1280);
   await lap.close();
 
   chk('no page errors', pageErrors.length === 0, pageErrors.join(' | '));

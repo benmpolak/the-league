@@ -100,6 +100,14 @@ const chk = (name, cond, extra = '') => { n++; console.log(`${cond ? 'PASS' : 'F
   chk('and the status line says all are saved with the league', /All 2 on this list are saved with the league/.test(html3));
 
   chk('the dashboard counts the confirmed list', (await dashStatus()).includes('2 claims lodged.'));
+  const privateOrder = await p.evaluate(() => {
+    const previous = transfersView.tab;
+    transfersView.tab = 'order';
+    const html = viewTransfers();
+    transfersView.tab = previous;
+    return html.includes('Waiver lists are private') && !/Claims in|LODGED LEAGUE-WIDE/.test(html);
+  });
+  chk('private claims never appear as a league total', privateOrder);
   /* 4 — a browser that knows it is offline is refused before any request */
   const before = await p.evaluate(() => window._calls.length);
   await p.setOfflineMode(true);

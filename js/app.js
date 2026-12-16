@@ -8534,7 +8534,7 @@ const compareIds = () => scoutCompare.filter(id => PLAYER_BY_ID[id]).slice(0, CO
 // word made the sticky action column wide enough to bury the player cell)
 const compareButtonHtml = pid => {
   const on = scoutCompare.includes(pid);
-  return `<button class="btn ghost small${on ? ' compare-on' : ''}" data-compare="${pid}" aria-pressed="${on}" title="${on ? 'Remove from comparison' : 'Add to comparison'}"><span class="cmp-txt">${on ? '&#10003; Comparing' : 'Compare'}</span></button>`;
+  return `<button class="btn ghost small${on ? ' compare-on' : ''}" data-compare="${pid}" aria-pressed="${on}" aria-label="Compare ${esc(PLAYER_BY_ID[pid]?.name || 'player')}" title="${on ? 'Remove from comparison' : 'Add to comparison'}"><span class="cmp-txt">${on ? '&#10003; Comparing' : 'Compare'}</span></button>`;
 };
 function compareOwner(pid) {
   return state.managers.find(m => managerSquad(m.id).some(p => p.id === pid));
@@ -9958,7 +9958,7 @@ function viewTransfers() {
       </details>`;
     }
     return `<div class="card" style="margin-bottom:14px">
-      <h2>&#128101; ${esc(teamName(mid))} <span class="muted" style="font-weight:400;font-size:12px">tap the player who makes way</span></h2>
+      <h2>&#128101; ${esc(teamName(mid))} <span class="muted" style="font-weight:400;font-size:12px">tap the player who makes way</span>${waiverControl() === 'closed' ? '' : ' <button type="button" id="jumpTrPool" class="btn ghost small">Find a player ↓</button>'}</h2>
       <div class="quota-bar" style="margin:2px 0 8px">${quotaPills(mid)}</div>
       <div class="pitch mu-pitch">
         ${['GK', 'DF', 'MF', 'FW'].map(pos => {
@@ -10019,12 +10019,13 @@ function viewTransfers() {
       // has since 30 Aug — Toby found out it was dead only by being refused
       const wDead = c => deadWindowClaim(c, mid);
       const wrows = wlist.map((c, k) => `
-        <div class="lrow claim-row${wDead(c) ? ' claim-dead' : ''}" style="font-size:12.5px">
+        <div class="lrow claim-priority claim-row${wDead(c) ? ' claim-dead' : ''}" style="font-size:12.5px">
           ${shut ? `<span class="muted">#${k + 1}</span>` : `<input class="auto-rank" type="number" min="1" max="${wlist.length}" value="${k + 1}" data-wcrank="${k}" draggable="false"
-            title="Type a number to move him there" aria-label="${esc(PLAYER_BY_ID[c.in]?.name || 'this claim')} is number ${k + 1}. Type a number to move him.">`} <span class="pos-badge pos-${PLAYER_BY_ID[c.in]?.pos}">${PLAYER_BY_ID[c.in]?.pos || '?'}</span> <b>${pname(PLAYER_BY_ID[c.in])}</b>
-          <span class="muted">in, ${esc(PLAYER_BY_ID[c.out]?.name || '?')} out</span>
+            title="Type a number to move him there" aria-label="${esc(PLAYER_BY_ID[c.in]?.name || 'this claim')} is number ${k + 1}. Type a number to move him.">`}
+          <span class="claim-deal"><span class="pos-badge pos-${PLAYER_BY_ID[c.in]?.pos}">${PLAYER_BY_ID[c.in]?.pos || '?'}</span> <b>${pname(PLAYER_BY_ID[c.in])}</b>
+          <span class="muted">in, ${esc(PLAYER_BY_ID[c.out]?.name || '?')} out</span></span>
           ${wDead(c) ? `<span class="tag claim-dead-tag" title="${esc(wDead(c))}">will not land</span>` : ''}
-          ${shut ? '' : `<span style="margin-left:auto;display:flex;gap:4px" class="claim-btns">
+          ${shut ? '' : `<span class="claim-btns">
             <button class="btn ghost small icon-btn" data-wcup="${k}" title="Raise priority" ${k === 0 ? 'disabled' : ''} aria-label="Raise priority">&#9650;</button>
             <button class="btn ghost small icon-btn" data-wcdn="${k}" title="Lower priority" ${k === wlist.length - 1 ? 'disabled' : ''} aria-label="Lower priority">&#9660;</button>
             <button class="btn ghost small icon-btn" data-wcdel="${k}" title="Withdraw" aria-label="Withdraw">&#10005;</button>
@@ -10151,11 +10152,11 @@ function viewTransfers() {
         </div>`;
       })()}
       ${ctl === 'closed' ? '<p class="muted" style="font-size:12.5px">The Trough is closed. Complaints to the group chat.</p>' : `
-      <select id="trOut" style="width:100%;max-width:420px;margin-bottom:8px;display:block" title="Marc's dropdown — the pitch above does the same job">
-        <option value="">Player out — pick here or tap him on the pitch…</option>
+      <select id="trOut" aria-label="Player out (optional)" style="width:100%;max-width:420px;margin-bottom:8px;display:block" title="Marc's dropdown — the pitch above does the same job">
+        <option value="">Player out (optional)</option>
         ${squadAt(mid, transferGw()).sort((a, b) => POS_ORDER[a.pos] - POS_ORDER[b.pos] || rating(b) - rating(a)).map(pp => `<option value="${pp.id}" ${transfersView.out === pp.id ? 'selected' : ''}>${pp.pos} — ${esc(pp.name)} (${esc(pp.club)})</option>`).join('')}
       </select>
-      <input type="text" id="trSearch" value="${esc(transfersView.q || '')}" placeholder="Search the Trough — ${signableNow ? `${signableNow} players sniffing about` : `${waitingNow} players waiting on waivers`}…" style="width:100%;max-width:420px;margin-bottom:8px;display:block">
+      <input type="text" id="trSearch" value="${esc(transfersView.q || '')}" aria-label="Search the Trough" placeholder="Search · ${signableNow ? `${signableNow} available` : `${waitingNow} on waivers`}" style="width:100%;max-width:420px;margin-bottom:8px;display:block">
       <div id="trResults" class="pick-log"></div>`}
       ${netOn() && isCommissioner() ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
         <button class="btn small" id="runWaivers" ${state.mock?.phase === 'live' ? 'disabled title="A Chamber match is live — waivers wait for full time"' : ''}>Process waivers now</button>
@@ -10183,13 +10184,16 @@ function viewTransfers() {
     // Disasi and Pinnock were claimable until the arrival rule was corrected.
     const deadLine = c => deadClaim(c, mid);
     const claimRows = claims.map((c, k) => `
-      <div class="lrow claim-row${deadLine(c) ? ' claim-dead' : ''}" style="font-size:12.5px" draggable="true" data-cdrag="${k}">
+      <div class="lrow claim-priority claim-row${deadLine(c) ? ' claim-dead' : ''}" style="font-size:12.5px" draggable="true" data-cdrag="${k}">
         <input class="auto-rank" type="number" min="1" max="${claims.length}" value="${k + 1}" data-claimrank="${k}" draggable="false"
-          title="Type a number to move him there — everyone else shifts down" aria-label="${esc(PLAYER_BY_ID[c.in]?.name || 'this claim')} is number ${k + 1}. Type a number to move him."> <b>${pname(PLAYER_BY_ID[c.in])}</b>
-        <span class="muted">in, ${pname(PLAYER_BY_ID[c.out])} out</span>
+          title="Type a number to move him there — everyone else shifts down" aria-label="${esc(PLAYER_BY_ID[c.in]?.name || 'this claim')} is number ${k + 1}. Type a number to move him.">
+        <span class="claim-deal"><b>${pname(PLAYER_BY_ID[c.in])}</b>
+          <span class="muted">in, ${pname(PLAYER_BY_ID[c.out])} out</span></span>
+        <span class="claim-badges">
         ${deadLine(c) ? `<span class="tag claim-dead-tag" title="${esc(deadLine(c))}">will not land</span>` : ''}
         ${netOn() ? (c.t ? `<span class="tag claim-saved" title="The league is holding this request">&#10003; saved</span>` : `<span class="tag warn-tag claim-unsaved" title="Not yet confirmed by the league">saving…</span>`) : ''}
-        <span style="margin-left:auto;display:flex;gap:4px" class="claim-btns">
+        </span>
+        <span class="claim-btns">
           <button class="btn ghost small icon-btn" data-claimup="${k}" title="Raise priority" ${k === 0 ? 'disabled' : ''} aria-label="Raise priority">&#9650;</button>
           <button class="btn ghost small icon-btn" data-claimdn="${k}" title="Lower priority" ${k === claims.length - 1 ? 'disabled' : ''} aria-label="Lower priority">&#9660;</button>
           <button class="btn ghost small icon-btn" data-claimdel="${k}" title="Withdraw" aria-label="Withdraw">&#10005;</button>
@@ -10433,7 +10437,9 @@ function viewTransfers() {
   }
   // order — a proper table + wire-style history, not bare text (Ben, 14 Aug)
   const order = waiverOrder();
-  const claimCounts = state.managers.map(m => ({ m, n: myClaims(m.id).length }));
+  // Online each manager only receives their own private list. It cannot
+  // tell us whether another manager has claims, let alone a league total.
+  const claimCounts = netOn() ? [] : state.managers.map(m => ({ m, n: myClaims(m.id).length }));
   const totalClaims = claimCounts.reduce((s, c) => s + c.n, 0);
   const waiverHist = state.transfers.filter(t => t.waiver);
   const actor = hubActor();
@@ -10442,7 +10448,7 @@ function viewTransfers() {
     return `<tr${om === actor ? ' class="wo-me"' : ''}>
       <td class="muted" style="width:30px">#${k + 1}</td>
       <td>${kitSvg(om, 16)} <b>${esc(teamName(om))}</b> <span class="muted wo-mgr">${esc(managerName(om))}</span></td>
-      <td class="num">${n || '<span class="muted">&mdash;</span>'}</td>
+      ${netOn() ? '' : `<td class="num">${n || '<span class="muted">&mdash;</span>'}</td>`}
     </tr>`;
   }).join('');
   const histRows = [...waiverHist].reverse().map(t => `<div class="business-row">
@@ -10460,12 +10466,12 @@ function viewTransfers() {
   <div class="card">
     <h2>Waiver Order <span class="tag">bottom of the table feeds first</span></h2>
     <table class="pool-table wo-table">
-      <thead><tr><th></th><th>Team</th><th class="num">Claims in</th></tr></thead>
+      <thead><tr><th></th><th>Team</th>${netOn() ? '' : '<th class="num">Claims in</th>'}</tr></thead>
       <tbody>${orderRows}</tbody>
     </table>
     <div class="business-run" style="margin-top:12px">
       <b>NEXT RUN</b> <span>${fmtWhen(nextLiveWaiverRun())}</span>
-      <small>${totalClaims ? `${totalClaims} CLAIM${totalClaims === 1 ? '' : 'S'} LODGED LEAGUE-WIDE` : 'NO CLAIMS LODGED YET'}</small>
+      <small>${netOn() ? 'Waiver lists are private' : totalClaims ? `${totalClaims} CLAIM${totalClaims === 1 ? '' : 'S'} LODGED LEAGUE-WIDE` : 'NO CLAIMS LODGED YET'}</small>
     </div>
   </div>
   <div class="card business-card" style="margin-top:0">
@@ -10621,6 +10627,11 @@ function bindTransfers() {
   });
   // --- waivers & the Trough ---
   const search = $('#trSearch'), results = $('#trResults');
+  const jump = $('#jumpTrPool');
+  if (jump && search) jump.onclick = () => {
+    search.focus({ preventScroll: true });
+    search.scrollIntoView({ block: 'center' });
+  };
   // the player-out dropdown (Marc, UAT night: "we had a drop down… bit of a
   // faff on the pitch") — same state as the pitch taps, either works
   const trOut = $('#trOut');
@@ -10701,7 +10712,9 @@ function bindTransfers() {
     row.ondragover = e => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; };
     row.ondrop = e => {
       e.preventDefault();
-      const from = +e.dataTransfer.getData('text/claim');
+      const slot = e.dataTransfer.getData('text/claim');
+      if (!/^\d+$/.test(slot)) return; // dropping unrelated text is not a move of claim 1
+      const from = Number(slot);
       if (Number.isNaN(from) || !actGuard(mid, 'waiver claims')) return;
       const rect = row.getBoundingClientRect();
       let to = +row.dataset.cdrag + (e.clientY > rect.top + rect.height / 2 ? 1 : 0);
@@ -10781,12 +10794,10 @@ function bindTransfers() {
       // sandbox 12 Aug: "the drop down doesn't change but the player selected
       // from the pitch is the one transferred out")
       if (trOut) trOut.value = transfersView.out || '';
-      // phones: picking the outgoing man jumps you to the pool — the whole
-      // point of the tap is the list that was sitting below the fold
-      if (transfersView.out && search && matchMedia('(max-width: 700px)').matches) {
+      renderTrResults();
+      if (transfersView.out && search && search.getBoundingClientRect().top > innerHeight * .55) {
         search.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
-      renderTrResults();
     });
     // the search survives a redraw (Ian, 13 Oct 2026: search a man, lodge
     // the claim, "it then resets to main list"). Every save — and every other
@@ -10870,8 +10881,8 @@ function bindTransfers() {
       <div style="overflow-x:auto">
       <table class="pool-table">
         <thead><tr>
-          <th data-trsort="name">Player</th><th></th>
-          ${cols.map(c => c.sortable === false ? `<th class="num" data-stat="${c.k}" title="${esc(c.t)}">${c.h}</th>` : `<th class="num" data-stat="${c.k}" data-trsort="${c.k}" title="${esc(c.t)}">${c.h} ${s === c.k ? '▾' : ''}</th>`).join('')}<th class="act-more"></th><th class="act"></th>
+          <th data-trsort="name">Player</th>
+          ${cols.map(c => c.sortable === false ? `<th class="num" data-stat="${c.k}" title="${esc(c.t)}">${c.h}</th>` : `<th class="num" data-stat="${c.k}" data-trsort="${c.k}" title="${esc(c.t)}">${c.h} ${s === c.k ? '▾' : ''}</th>`).join('')}<th class="act" aria-label="Player actions"></th>
         </tr></thead>
         <tbody>${shown.map(p => {
           const ownerMid = ownedBy[p.id];
@@ -10896,11 +10907,12 @@ function bindTransfers() {
                 : `<button class="btn small bk-btn" data-trbasket="${p.id}" ${transfersView.basketBusy ? 'disabled' : ''} title="Add to your basket — sign the lot in one go" aria-label="Add ${esc(p.name)} to your basket">+ Basket</button>`)
             : `<button class="btn small ${waiv || locked ? 'ghost' : ''} ${ok || needOut ? '' : 'dim'}" data-trin="${p.id}" data-waiv="${waiv ? 1 : 0}" ${needOut ? 'data-needout="1"' : ''} ${ok || needOut ? '' : `data-why="${esc(why)}" title="${esc(why)}"`}>${locked ? '&#128274;' : waiv ? (claimRank.has(p.id) ? `Claimed #${claimRank.get(p.id)}` : 'Claim') : 'Sign'}</button>`;
           return `<tr class="${statusClass(p)}">
-            <td class="pcol"><div class="pcell">${photoImg(p)}<div><button type="button" class="pname plink player-name-btn" data-pcard="${p.id}" title="Open ${esc(playerDisplayName(p))}'s stats">${natFlag(p)} <span class="pn-txt">${esc(playerDisplayName(p))}</span></button>${provChip(p)}<div class="pclub">${flagImg(p.team)} ${esc(p.club)} · <span class="pos-badge pos-${p.pos}">${p.pos}</span> <span class="pfx">· ${nextFxHtml(p.team, landingGwN)}</span>${ownerMid ? ` · <b style="color:var(--text)">${esc(teamName(ownerMid))}</b>${onBlock(p.id) ? ' · <span style="color:var(--accent)">&#128276; transfer-listed</span>' : ''}` : locked ? ' · <span class="muted">&#128274; new arrival</span>' : waiv ? (allWaiv ? '' : ` · <span style="color:var(--accent)">on waivers${clearsTxt ? ` · ${esc(clearsTxt)}` : ''}</span>`) : ' · <span class="muted">free</span>'}</div></div></div></td>
-            <td>${statusChip(p)}</td>
+            <td class="pcol"><div class="pcell">${photoImg(p)}<div><button type="button" class="pname plink player-name-btn" data-pcard="${p.id}" title="Open ${esc(playerDisplayName(p))}'s stats">${natFlag(p)} <span class="pn-txt">${esc(playerDisplayName(p))}</span></button>${provChip(p)}<div class="pclub">${flagImg(p.team)} ${esc(p.club)} · <span class="pos-badge pos-${p.pos}">${p.pos}</span> <span class="pfx">· ${nextFxHtml(p.team, landingGwN)}</span>${ownerMid ? ` · <b style="color:var(--text)">${esc(teamName(ownerMid))}</b>${onBlock(p.id) ? ' · <span style="color:var(--accent)">&#128276; transfer-listed</span>' : ''}` : locked ? ' · <span class="muted">&#128274; new arrival</span>' : waiv ? (allWaiv ? '' : ` · <span style="color:var(--accent)">on waivers${clearsTxt ? ` · ${esc(clearsTxt)}` : ''}</span>`) : ' · <span class="muted">free</span>'} ${statusChip(p)}</div></div></div></td>
             ${cols.map(c => `<td class="num${c.cls || ''}" data-stat="${c.k}">${c.v(m, p)}</td>`).join('')}
-            <td class="act-more"><div class="row-actions">${compareButtonHtml(p.id)}${watchBtnHtml(mid, p.id)}</div></td>
-            <td class="act"><div class="row-actions">${action}</div></td>
+            <td class="act"><div class="row-actions tr-actions">
+              ${compareButtonHtml(p.id)}${watchBtnHtml(mid, p.id)}
+              <span class="tr-deal">${action}</span>
+            </div></td>
           </tr>`;
         }).join('')}</tbody>
       </table></div>
@@ -11433,7 +11445,7 @@ function viewDash() {
       <p class="muted" style="font-size:12px;margin-top:10px">You sit <b style="color:var(--text)">${myPos}${['th','st','nd','rd'][((myPos%100>10&&myPos%100<14)?0:Math.min(myPos%10,4))] || 'th'}</b>.</p>
       <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
         <button class="btn small" data-goto="team">${editableGw == null ? 'View my team' : 'Set my lineup'}</button>
-        <button class="btn ghost small" data-goto="transfers">Transfers</button>
+        <button class="btn ghost small" data-goto="transfers" data-trstart="trough">Transfers</button>
         <button class="btn ghost small" data-goto="h2h">Matches</button>
       </div>
     </div>
@@ -14355,7 +14367,7 @@ function bindDash() {
   if (ds) ds.onclick = () => { spectating = false; localStorage.removeItem(SPECT_KEY); whoami = null; forceIdentity = true; render(); };
   document.querySelectorAll('[data-goto]').forEach(b => b.onclick = () => {
     if (b.dataset.goto === 'team') return openMySquad(whoami, nextEditableGw());
-    if (b.dataset.goto === 'transfers') transfersView.tab = 'history'; // Latest business lands on the full record
+    if (b.dataset.goto === 'transfers') transfersView.tab = b.dataset.trstart || 'history'; // Latest business still opens the record.
     state.view = b.dataset.goto; save(); render();
   });
   document.querySelectorAll('[data-wvcopy]').forEach(b => b.onclick = () => {
@@ -15409,7 +15421,7 @@ function viewTable() {
       ${toggles}
       ${formNote}
       <div style="overflow-x:auto">
-      <table class="pool-table">
+      <table class="pool-table standings-table">
         <thead>${form
           ? '<tr><th></th><th>Team</th><th class="num" title="Finished gameweeks counted">GWs</th><th class="num act">Pts</th></tr>'
           : '<tr><th></th><th>Team</th><th class="num">P</th><th class="num col-wdl">W</th><th class="num col-wdl">D</th><th class="num col-wdl">L</th><th class="num col-wdl" title="H2H points scored">+</th><th class="num col-wdl" title="H2H points conceded">&minus;</th><th class="num act">Pts</th><th class="num" title="Overall FPL-style points — the tiebreak">Ovr</th></tr>'}</thead>
@@ -15421,7 +15433,7 @@ function viewTable() {
           return `
           <tr data-mgr-row="${m.id}" style="cursor:pointer" class="${!form && i === 7 ? 'playoff-line' : ''}">
             <td class="muted">${i + 1}</td>
-            <td><div style="display:flex;align-items:center;gap:6px"><button class="btn ghost small icon-btn" data-pitchview="${m.id}" title="See this team on the pitch" aria-label="See this team on the pitch">&#9917;</button> ${kitSvg(m.id)}<div style="min-width:0;line-height:1.3"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><b>${esc(m.team || m.name)}</b> ${moveTag(m)}${!form && i === 0 && m.pts > 0 ? ' &#127942;' : ''}${commTag}</div><div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.name)}</div></div></div></td>
+            <td><div style="display:flex;align-items:center;gap:6px"><button class="btn ghost small icon-btn" data-pitchview="${m.id}" title="See this team on the pitch" aria-label="See this team on the pitch">&#9917;</button> ${kitSvg(m.id)}<div style="min-width:0;line-height:1.3"><div class="standings-name"><b>${esc(m.team || m.name)}</b> ${moveTag(m)}${!form && i === 0 && m.pts > 0 ? ' &#127942;' : ''}${commTag}</div><div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.name)}</div></div></div></td>
             ${form
               ? `<td class="num muted">${form.counted}</td><td class="num gold act"><b>${m.win}</b></td>`
               : `<td class="num">${m.p}</td><td class="num col-wdl">${m.w}</td><td class="num col-wdl">${m.d}</td><td class="num col-wdl">${m.l}</td>

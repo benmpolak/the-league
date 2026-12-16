@@ -237,6 +237,7 @@ input:focus, select:focus { border-color: var(--accent-dim); }
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
 }
 .pool-table { width: 100%; border-collapse: collapse; }
+.standings-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pool-table th {
   text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .8px;
   color: var(--muted); padding: 7px 8px; border-bottom: 1px solid var(--line);
@@ -260,13 +261,6 @@ input:focus, select:focus { border-color: var(--accent-dim); }
   box-shadow: inset 1px 0 0 var(--line), -10px 0 10px -8px rgba(0,0,0,.55);
 }
 .pool-table tr:hover td.act { background: var(--card2); }
-/* Compare + Watch RIDE THE SCROLL, only Sign stays pinned (Ian, 25 Aug —
-   "the actual stats you want to see are only visible if you scroll right...
-   not sure how much those buttons will be used"; Ric seconded). The cell
-   sits just left of the sticky action column, so it slides under Sign like
-   any stats column and the freed width goes to points/goals/assists. */
-.pool-table td.act-more { white-space: nowrap; }
-.pool-table td.act-more .row-actions { justify-content: flex-end; }
 .pcell { display: flex; align-items: center; gap: 8px; }
 .pcell > div:last-child { min-width: 0; }
 /* the NAME ellipsizes in its own span; the flag sits outside the clip so it
@@ -296,17 +290,24 @@ input:focus, select:focus { border-color: var(--accent-dim); }
   .draft-pool th.act, .draft-pool td.act { width: 77px; min-width: 77px; padding-left: 4px; padding-right: 4px; }
   .draft-pool .act [data-compare], .draft-pool .act .icon-btn { width: 34px; height: 34px; min-width: 34px; padding: 0; }
   .draft-pool.is-live .act [data-compare] { display: none; }
-  .pool-table .act .cmp-txt, .pool-table .act-more .cmp-txt { display: none; }
-  .pool-table .act [data-compare]::before, .pool-table .act-more [data-compare]::before { content: '\2942'; font-size: 14px; }
-  /* phones: the scroll-away pair go icon-sized (the Sign column slims by
-     itself now it holds one button — the whole point of the move, Ian 25 Aug).
-     No act padding override here: it outranked .draft-pool's tighter 4px by
-     file order and broke the 320px draft fit (P11c). */
-  .pool-table .act-more [data-compare], .pool-table .act-more .icon-btn { width: 34px; height: 34px; min-width: 34px; padding: 0; }
+  .pool-table .act .cmp-txt { display: none; }
+  .pool-table .act [data-compare]::before { content: '\2942'; font-size: 14px; }
   /* the standings must show their tiebreak: W/D/L and for/against fold away
      so P, Pts and Ovr all fit at 390px — Ovr, the official tiebreak, sat
      fully off-screen with no hint it existed (mobile sweep, 25 Aug) */
   .col-wdl { display: none; }
+  /* Reserve the figures first. Otherwise a long club name pushes the
+     tiebreak off screen and the pinned Pts column hides games played. */
+  .standings-table { table-layout: fixed; }
+  .standings-table th, .standings-table tr[data-mgr-row] > td { padding-inline: 4px; }
+  .standings-table th:first-child { width: 24px; }
+  .standings-table th.num { width: 36px; }
+  .standings-table th.num:last-child { width: 45px; }
+  .standings-name { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (max-width: 360px) {
+  .standings-table [data-mgr-row] td:nth-child(2) > div > svg { display: none; }
+  .standings-name { font-size: 12px; }
 }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .show-more { text-align: center; padding: 14px; }
@@ -490,6 +491,46 @@ tr[data-drag], .qrow[draggable] { cursor: grab; }
 .deal-tag.in { background: rgba(45, 212, 167, .16); color: var(--accent); }
 .claim-saved { background: rgba(45, 212, 167, .16); color: var(--accent); border: none; }
 .claim-unsaved { flex: none; }
+/* Keep priority, the players and the actions in one clearly separated row.
+   Window entries also live inside .pick-log, which otherwise forces flex. */
+.lrow.claim-priority {
+  display: grid; grid-template-columns: 54px minmax(0,1fr) auto auto;
+  align-items: center; gap: 8px 12px; padding: 10px 0; border-top: 1px solid var(--line);
+}
+.claim-priority .claim-deal { min-width: 0; overflow-wrap: anywhere; }
+.claim-priority .claim-badges { display: flex; gap: 4px; flex-wrap: wrap; }
+.claim-priority .tag { white-space: nowrap; justify-self: start; }
+.claim-priority .claim-btns { display: flex; gap: 6px; grid-column: 4; justify-self: end; }
+.claim-priority [data-claimdel], .claim-priority [data-wcdel] { margin-left: 5px; }
+.claim-priority input.auto-rank { min-height: 34px; }
+.claim-priority[draggable="true"] { cursor: grab; }
+.tr-deal { min-width: 82px; text-align: right; }
+.tr-deal > button { min-width: 72px; }
+#jumpTrPool { margin-left: 8px; vertical-align: middle; }
+@media (max-width: 700px) {
+  .lrow.claim-priority { grid-template-columns: 48px minmax(0,1fr); gap: 7px 10px; }
+  .claim-priority input.auto-rank { min-width: 0; width: 48px; min-height: 40px; font-size: 16px; }
+  .claim-priority .claim-badges, .claim-priority > .tag { grid-column: 1 / -1; grid-row: 2; max-width: calc(100% - 155px); }
+  .claim-priority .claim-btns { grid-column: 1 / -1; grid-row: 2; }
+  .claim-priority .claim-btns .btn { height: 42px; }
+  /* Keep all three controls visible even when the stats scroll sideways.
+     Never stack a sticky Sign button on top of Watch or Compare. */
+  #trResults .pool-table .act { width: 94px; padding: 5px; }
+  #trResults .tr-actions { display: grid; grid-template-columns: 40px 40px; gap: 4px; }
+  #trResults .tr-actions > button { width: 40px; min-width: 0; height: 36px; padding: 0; }
+  #trResults .tr-deal { grid-area: 1 / 1 / 2 / 3; text-align: center; }
+  #trResults .tr-deal button { padding: 6px 2px; width: 100%; min-height: 36px; line-height: 1.2; }
+  #trResults .pool-table td:not(.act), #trResults .pool-table th:not(.act) { padding-inline: 4px; }
+  #trResults .pcell { width: clamp(106px, calc(100vw - 210px), 208px); gap: 5px; }
+  #trResults .pclub { overflow-wrap: anywhere; }
+}
+@media (max-width: 370px) {
+  #trResults .pcell > img { display: none; }
+  /* At display zoom, keep the crest instead of half a masthead. */
+  .topbar .brand > div { display: none; }
+  .basket-bar[role="region"] { gap: 5px; padding-inline: 8px; font-size: 12px; }
+}
+
 .conn { color: var(--red); font-size: 13px; transition: color .3s; }
 .conn.up { color: var(--accent); }
 
@@ -1096,6 +1137,7 @@ input.auto-rank { -moz-appearance: textfield; appearance: textfield; }
   .tr-lens { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 8px; }
   .tr-lens > :first-child { margin-left: 0; }
   .tr-lens .tr-self { display: none; }
+  .waiver-duo h2 > .tag, .card:has(#wcIn) h2 > .tag { display: inline-block; max-width: 100%; }
   .trough-status { display: block; margin-top: 5px; }
   .trough-status .tag {
     display: block; border: 0; background: none; padding: 0; border-radius: 0;
@@ -1210,6 +1252,27 @@ input.auto-rank { -moz-appearance: textfield; appearance: textfield; }
 .fx-row .fx-chip { display: grid; justify-items: center; align-content: center; line-height: 1; min-width: 20px; }
 .fx-row .fx-chip small { font-size: 9px; margin-top: 1px; }
 .mu-card { max-width: 760px; }
+/* The scorecard Table has its own rows, outside the pick log. Keep points
+   aligned on the right even for long names and bench players. */
+.mu-side .lrow {
+  display: flex; align-items: center; gap: 7px; min-height: 28px;
+  border-bottom: 1px solid var(--line);
+}
+.mu-side .lrow .plink { overflow-wrap: anywhere; }
+.mu-side .lrow .sp-pts { flex: none; font-variant-numeric: tabular-nums; font-weight: 700; }
+@media (max-width: 420px) {
+  .fx-row[data-mu] { column-gap: 4px; font-size: 13.5px; }
+  .fx-row[data-mu] .fx-chip { min-width: 16px; }
+}
+@media (max-width: 360px) {
+  /* On the narrowest phones give each name its shirt's width too. */
+  .fx-row[data-mu] { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 3px; font-size: 13px; }
+  .fx-row[data-mu] .fx-chip { grid-row: 1; }
+  .fx-row[data-mu] .fx-name { grid-row: 2; text-align: center; }
+  .fx-row[data-mu] .fx-score { grid-row: 1 / 3; grid-column: 2; }
+  .mu-scoreline .fx-score { padding: 3px 7px; font-size: 16px; }
+  .mu-scoreline { gap: 4px; font-size: 13px; }
+}
 @media (max-width: 700px) { .mu-grid { grid-template-columns: 1fr; } }
 @media (max-width: 380px) { .mu-pitch .pitch-chip { min-width: 50px; } .mu-pitch { padding: 10px 3px; gap: 6px; } }
 .form-pill { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 6px; font-size: 11px; font-weight: 800; margin-right: 3px; color: #fff; }
@@ -1245,12 +1308,29 @@ tr.st-red .pname { color: #ff9c9c; }
    happened and are worth points; this is a forecast and must not read as one. */
 .sub-arrow.fc { opacity: .72; font-weight: 700; }
 
-/* Landscape phones: a sticky, wrapping header used to push the last More
-   destinations below the screen. Keep one row for tabs and scroll the menu. */
-@media (min-width: 701px) and (max-width: 1199px) and (max-height: 720px) {
-  .topbar { gap: 6px 12px; padding: 8px 12px; }
+/* Keep all five destinations together on laptops, including when the
+   live score and manager chips are both present. Reserve the sticky
+   header's space when the browser scrolls a focused control into view. */
+@media (min-width: 701px) {
+  html { scroll-padding-top: 100px; }
+}
+@media (min-width: 701px) and (max-width: 1439px) {
+  .topbar { gap: 6px 12px; padding: 10px 16px; }
+  .brand h1 { font-size: 18px; }
+  .brand-crest { width: 40px; height: 40px; }
+  .nav > button, .nav-more summary { font-size: 13px; padding: 10px 9px; }
+  .sync-area { gap: 7px; }
+}
+@media (min-width: 701px) and (max-width: 1199px) {
+  .topbar { padding: 8px 12px; }
   .brand-crest { width: 36px; height: 36px; }
   .nav { order: 1; flex-basis: 100%; justify-content: center; }
+}
+@media (min-width: 701px) and (max-width: 799px) {
+  .brand-season { display: none; }
+}
+@media (min-width: 1200px) and (max-width: 1439px) {
+  html { scroll-padding-top: 66px; }
 }
 @media (min-width: 701px) and (max-height: 720px) {
   .nav-more-menu { max-height: calc(100vh - 128px); max-height: calc(100dvh - 128px); }
@@ -2037,7 +2117,9 @@ body:has(.basket-bar) main { padding-bottom: 90px; }
 body:has(.basket-bar) #toast { bottom: 84px; }
 @media (max-width: 700px) {
   .basket-bar { left: 10px; right: 10px; transform: none; bottom: calc(72px + env(safe-area-inset-bottom)); }
-  .basket-bar > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .basket-bar > span { flex: 1; min-width: 0; white-space: normal; text-wrap: balance; }
+  .basket-bar .tag { display: inline-block; }
+  .basket-bar > button { flex: none; }
   body:has(.basket-bar) main { padding-bottom: 150px; }
   body:has(.basket-bar) #toast { bottom: calc(136px + env(safe-area-inset-bottom)); }
 }
