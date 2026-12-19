@@ -13132,7 +13132,7 @@ function viewData() {
     // the Committee marking its own homework (Marc, 15 Sept 2026)
     prediction: () => [predictionCard()],
     // every score the league has recorded, and what they imply
-    league: () => [pointsGridCard(standings), rankGridCard(standings), averagesCard(standings), totwCard(), totwTallyCard(), crystalBallCard(standings)],
+    league: () => [pointsGridCard(standings), rankGridCard(standings), starterGridCard(standings), averagesCard(standings), totwCard(), totwTallyCard(), crystalBallCard(standings)],
     // how squads were built and how they changed — the market and its ledger
     trough: () => [troughActivityCard(), tradeRecordCard(), seasonSquadCard()],
     records: () => [
@@ -13350,6 +13350,61 @@ function pointsGridCard(standings) {
       </tr></tfoot>
     </table></div>
     <p class="muted" style="font-size:10.5px;margin-top:8px">The bottom row is everything the league scored that week &mdash; a high one was a week that suited everybody.</p>
+  </div>`;
+}
+/* ----- who actually started, week by week -----
+   Marc, 19 Dec 2026: "a data table showing the number of starters each team
+   has every week... A sub who starts and comes on for someone scoring 0 counts
+   as a starter. Id also show 1 pointers total (which will include lots of the
+   non starters)."
+
+   Both numbers are read off the ELEVEN THAT ACTUALLY PLAYED — effectiveXI, so
+   the auto-subs are already in it. That is what makes his rule fall out rather
+   than need coding: a man off the bench who started his own match is in the
+   eleven by then, and carries his start with him. The league subs for a man who
+   did not appear at all, which is the same thing as scoring nothing.
+
+   A 1-pointer is NOT simply a man off the bench, which is what this card said
+   until the test checked it. appearanceSub is 1, so a substitute who did
+   nothing lands on one — but appearanceStart is 2, so a starter booked once,
+   or a defender who shipped goals, lands there too. In the demo's opening
+   round, 12 of the 25 men on a single point had started. Marc had it right
+   first time: "lots of the non starters", not all of them. */
+function starterGridCard(standings) {
+  const gws = gwColumns();
+  if (!gws.length) return '';
+  const tally = (mid, i) => {
+    const ev = gwEvent(i);
+    if (!ev) return { st: 0, one: 0, played: 0 };
+    let st = 0, one = 0, played = 0;
+    for (const pid of effectiveXI(mid, i).xi) {
+      const s = ev.playerStats?.[pid];
+      if (!s) continue;
+      // st counts STARTS, and can be 2 in a double gameweek — a man is a
+      // starter here, not two of one
+      if ((s.st || 0) > 0) st++;
+      if (s.min || s.st || s.sub) played++;
+      if (gwPlayerPoints(pid, i) === 1) one++;
+    }
+    return { st, one, played };
+  };
+  const rows = standings.map(r => ({ r, cells: gws.map(i => tally(r.id, i)) }));
+  const lo = gws.map((_, k) => Math.min(...rows.map(x => x.cells[k].st)));
+  const sum = (x, key) => x.cells.reduce((t, c) => t + c[key], 0);
+  return `<div class="card" style="margin-bottom:18px">
+    <h2>Starters, Week by Week</h2>
+    <p class="muted" style="font-size:11.5px;margin:0 0 10px">How many of the eleven you actually fielded had started their own match, with the auto-subs already counted in &mdash; a man who came off your bench and started for his club counts as a starter. Underneath, in brackets, the ones who finished on exactly <b>1</b> point &mdash; mostly men who came off their club's bench and did nothing with it, but a booked starter or a defender who shipped three lands there too.</p>
+    <div style="overflow-x:auto">
+    <table class="pool-table" style="font-size:12px">
+      <thead><tr><th>Team</th>${gws.map(gwHead).join('')}<th class="num act">Starters</th><th class="num act">1&rsquo;s</th></tr></thead>
+      <tbody>${rows.map(x => `<tr>
+        <td style="white-space:nowrap"><b>${esc(x.r.team || x.r.name)}</b></td>
+        ${x.cells.map((c, k) => `<td class="num ${c.st === lo[k] && c.played ? 'down' : 'muted'}" title="${c.st} of ${c.played} who played started${c.one ? `, ${c.one} on a single point` : ''}">${c.played ? c.st : '&mdash;'}${c.one ? ` <span class="muted" style="font-size:10px">(${c.one})</span>` : ''}</td>`).join('')}
+        <td class="num act" style="font-weight:700">${sum(x, 'st')}</td>
+        <td class="num act muted">${sum(x, 'one')}</td>
+      </tr>`).join('')}</tbody>
+    </table></div>
+    <p class="muted" style="font-size:10.5px;margin-top:8px">Eleven starters is a clean week. The number drops when somebody is benched by his club, comes on late, or does not get on at all and the auto-sub brings on another substitute. The lowest count each week is marked.</p>
   </div>`;
 }
 /* ----- the same grid, read as places rather than points ----- */
