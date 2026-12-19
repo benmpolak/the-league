@@ -2793,7 +2793,7 @@ const gwClearAt = g => { const k = gwKicks(g); return k ? nextSlotAt(k.last) : n
 // earlier, at settlement — planning starts before the paperwork.
 function leagueGwIndex() {
   let g = currentGwIndex();
-  while (g < REGULAR_GWS - 1 && gwStatus(g) === 'final'
+  while (g < GAMEWEEKS.length - 1 && gwStatus(g) === 'final'
     && gwClearAt(g) != null && lastWaiverRun() >= gwClearAt(g)) g++;
   return g;
 }
@@ -4352,8 +4352,8 @@ function subMarks(mid, gwIdx) {
 }
 // a live score with the certain-but-unawarded auto-subs alongside it. The bold
 // number is always the settlement number — the tail is what's coming.
-function liveScoreHtml(mid, gwIdx) {
-  const n = gwManagerPoints(mid, gwIdx);
+function liveScoreHtml(mid, gwIdx, bonus = 0) {
+  const n = gwManagerPoints(mid, gwIdx) + bonus;
   const add = pendingSubPoints(mid, gwIdx);
   if (!add) return `${n}`;
   return `${n} <span class="pend-pts" title="Auto-subs already certain — awarded at the final whistle of the last game">${add > 0 ? '+' : '&minus;'}${Math.abs(add)}</span>`;
@@ -9549,6 +9549,7 @@ function viewTeam() {
 
   const notMine = netOn() && whoami && whoami !== -1 && mid !== whoami;
   const editable = !locked && canActFor(mid);
+  const tie = fixtureFor(mid, gw);
   return `
   ${notMine ? `<div class="card" style="margin-bottom:12px;border-color:var(--accent)"><p style="font-size:13px">&#128065;&#65039; You're looking at <b>${esc(teamName(mid))}</b> — ${esc(managerName(mid))}'s team${isCommissioner() ? '. Commissioner changes require confirmation.' : '. Look, don\'t touch.'} <button class="btn small" id="backToMine" style="margin-left:8px">Back to my team</button></p></div>` : ''}
   <div class="team-controls card">
@@ -9564,7 +9565,7 @@ function viewTeam() {
   <div class="card" style="margin-bottom:18px">
     <h2 style="display:flex;align-items:center;gap:10px">The pitch ${editable && !notMine ? '<span class="muted pitch-hint" style="font-weight:400;font-size:12px">tap two players in a line to swap them — left back goes left</span>' : ''}
       ${(() => {
-        const opp = pairingsFor(gw).find(pr => pr.includes(mid));
+        const opp = tie?.pair;
         return opp ? `<button class="btn ghost small" id="showOpp" style="margin-left:auto">${teamView.showOpp ? 'Hide' : 'Show'} opponent</button>` : '';
       })()}
     </h2>
@@ -9576,15 +9577,15 @@ function viewTeam() {
       // puts duel-mine on top: their pitch first left yours ~1,180px down
       // (Fable UX review, 6 Nov 2026).
       if (!teamView.showOpp) return '';
-      const pair = pairingsFor(gw).find(pr => pr.includes(mid));
+      const pair = tie?.pair;
       if (!pair) return '';
       const oppMid = pair[0] === mid ? pair[1] : pair[0];
       const oxi = lineupFor(oppMid, gw);
       // their arrows too — you want to see the sub that's about to land on the
       // other side of the tie as much as your own (Marc, 24 Aug 2026)
       const oMarks = gwUnderway(gw) ? subMarks(oppMid, gw) : {};
-      return `${winProbBar(oppMid, mid, gw, mid)}<div class="duel-grid"><div class="duel-side duel-opp">
-        <h3 style="text-align:center">${kitSvg(oppMid)} ${esc(teamName(oppMid))} <b class="gold">${gwUnderway(gw) ? liveScoreHtml(oppMid, gw) : projectedGwScore(oppMid, gw)}</b></h3>
+      return `${tie.po ? knockoutNote(tie, oppMid, mid) : winProbBar(oppMid, mid, gw, mid)}<div class="duel-grid"><div class="duel-side duel-opp">
+        <h3 style="text-align:center">${kitSvg(oppMid)} ${esc(teamName(oppMid))} <b class="gold">${fixtureScore(oppMid, gw, tie)}</b></h3>
         ${adStrip(oppMid * 37 + gw, 3, oppMid)}
         <div class="pitch">${['GK', 'DF', 'MF', 'FW'].map(pos => `<div class="pitch-row">${oxi.map(pid => PLAYER_BY_ID[pid]).filter(p => p.pos === pos).map(p => `
           <div class="pitch-chip ${statusClass(p)}" data-pcard="${p.id}" style="cursor:pointer">
@@ -9605,7 +9606,7 @@ function viewTeam() {
             </div>`).join('') || '<span class="muted" style="font-size:11px">an empty bench</span>'}
         </div>
       </div><div class="duel-side duel-mine">
-        <h3 style="text-align:center">${crestSvg(mid, 15)} ${kitSvg(mid)} ${esc(teamName(mid))} <b class="gold">${gwUnderway(gw) ? liveScoreHtml(mid, gw) : projectedGwScore(mid, gw)}</b></h3>`;
+        <h3 style="text-align:center">${crestSvg(mid, 15)} ${kitSvg(mid)} ${esc(teamName(mid))} <b class="gold">${fixtureScore(mid, gw, tie)}</b></h3>`;
     })()}
     ${(() => {
       // browsing someone else's team: every chip opens the player card.
@@ -9649,7 +9650,7 @@ function viewTeam() {
         </div>`).join('')}
     </div>`;
     })()}
-    ${teamView.showOpp && pairingsFor(gw).find(pr => pr.includes(mid)) ? '</div></div>' : ''}
+    ${teamView.showOpp && tie ? '</div></div>' : ''}
     <p class="muted" style="font-size:11px;margin-top:6px">${editable && !notMine ? '<b>Tap two players to swap them.</b> ' : ''}Bench order = auto-sub order, leftmost first. ${notMine ? 'Tap a player' : '&#9432;'} for stats.</p>
   </div>
   <div class="draft-layout">
@@ -11594,8 +11595,8 @@ function viewDash() {
   // post-round waiver run processes, the new one after (Ben, 25 Aug —
   // "dashboard is still showing gw1 team?" the morning after run one)
   const cur = leagueGwIndex();
-  const pair = pairingsFor(cur).find(pr => pr.includes(mid));
-  const opp = pair ? (pair[0] === mid ? pair[1] : pair[0]) : null;
+  const tie = fixtureFor(mid, cur), pair = tie?.pair;
+  const waiting = !pair && cur >= REGULAR_GWS && !knockoutTies(cur).length;
   const started = gwUnderway(cur); // display truth — a simulated GW counts
   const editableGw = nextEditableGw();
   const offersIn = toArr(state.trades).filter(t => t.status === 'pending' && t.to === mid);
@@ -11624,15 +11625,15 @@ function viewDash() {
       ${identityLoading() ? '' : '<button class="btn" id="dashSignIn">Sign in</button>'}
     </div>` : `
     <div class="card">
-      <h2>GW${GAMEWEEKS[cur].n} — Your Matchup</h2>
+      <h2>GW${GAMEWEEKS[cur].n} — ${cur < REGULAR_GWS ? 'Your Matchup' : stageName(cur)}</h2>
       ${pair ? `
-      <div class="h2h-fx fx-hero" data-mu="${pair[0]}:${pair[1]}:${cur}" style="cursor:pointer;font-size:15px">
+      <button type="button" class="h2h-fx fx-hero po-link" data-mu="${pair[0]}:${pair[1]}:${cur}" style="font-size:15px">
         <span class="fx-side">${kitSvg(pair[0], 28)}<b>${esc(teamName(pair[0]))}</b></span>
-        <span class="fx-score${started ? '' : ' projected'}">${started ? '' : '<span class="proj-tag">proj</span> '}${started ? liveScoreHtml(pair[0], cur) : projectedGwScore(pair[0], cur)} &ndash; ${started ? liveScoreHtml(pair[1], cur) : projectedGwScore(pair[1], cur)}</span>
+        <span class="fx-score${started ? '' : ' projected'}">${started ? '' : '<span class="proj-tag">proj</span> '}${fixtureScore(pair[0], cur, tie)} &ndash; ${fixtureScore(pair[1], cur, tie)}</span>
         <span class="fx-side">${kitSvg(pair[1], 28)}<b>${esc(teamName(pair[1]))}</b></span>
-      </div>
+      </button>
       <div class="venue-line">${derbyTag(pair[0], pair[1]) ? derbyTag(pair[0], pair[1]) + ' &middot; ' : ''}at ${esc(stadium(pair[0]))}${gwStatus(cur) === 'final' ? ' &middot; full time' : ''}</div>
-      ${winProbBar(pair[0], pair[1], cur, mid, 'dash')}
+      ${tie.po ? knockoutNote(tie, pair[0], pair[1], 'dash') : winProbBar(pair[0], pair[1], cur, mid, 'dash')}
       <button type="button" class="btn ghost small dash-pitch-toggle" id="dashPitchToggle" aria-controls="dashPitches" aria-expanded="${pitchesOpen}">${pitchesOpen ? 'Hide the pitches' : 'Show the pitches'}</button>
         <div class="mu-grid dash-mu${pitchesOpen ? ' open' : ''}" id="dashPitches" style="margin-top:10px">
         ${pair.map(pmid => `<div>
@@ -11640,7 +11641,7 @@ function viewDash() {
           ${dashMiniPitch(pmid, cur)}
         </div>`).join('')}
         </div>
-      ` : '<p class="muted">No fixture this week — playoffs or the off-season.</p>'}
+      ` : `<p class="muted">${waiting ? waitingForDraw(cur) : 'Your club has no tie this round.'}</p>`}
       <p class="muted" style="font-size:12px;margin-top:10px">You sit <b style="color:var(--text)">${myPos}${['th','st','nd','rd'][((myPos%100>10&&myPos%100<14)?0:Math.min(myPos%10,4))] || 'th'}</b>.</p>
       <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
         <button class="btn small" data-goto="team">${editableGw == null ? 'View my team' : 'Set my lineup'}</button>
@@ -11667,11 +11668,12 @@ function viewDash() {
         const lastRes = [];
         for (let k = cur; k >= 0 && lastRes.length < 3; k--) {
           if (gwStatus(k) !== 'final') continue;
-          const pr = pairingsFor(k).find(x => x.includes(mid));
-          if (!pr) continue;
-          const opp = pr[0] === mid ? pr[1] : pr[0];
-          const my = gwManagerPoints(mid, k), th = gwManagerPoints(opp, k);
-          lastRes.push({ k, opp, my, th, r: my > th ? 'W' : my < th ? 'L' : 'D' });
+          const t = fixtureFor(mid, k);
+          if (!t) continue;
+          const opp = t.pair[0] === mid ? t.pair[1] : t.pair[0];
+          const my = gwManagerPoints(mid, k) + headStart(t, mid), th = gwManagerPoints(opp, k) + headStart(t, opp);
+          const r = t.winner != null ? (t.winner === mid ? 'W' : 'L') : my > th ? 'W' : my < th ? 'L' : 'D';
+          lastRes.push({ k, opp, my, th, r });
         }
         const badge = r => r === 'W' ? '<b style="color:#3fb96d">W</b>' : r === 'L' ? '<b style="color:#e05555">L</b>' : '<b class="muted">D</b>';
         return lastRes.length ? `<h3 style="margin-top:12px">Last three</h3>
@@ -11679,8 +11681,8 @@ function viewDash() {
       })()}
       ${(() => {
         const next = [];
-        for (let k = cur + 1; k < REGULAR_GWS && next.length < 3; k++) {
-          const pr = pairingsFor(k).find(x => x.includes(mid));
+        for (let k = cur + 1; k < GAMEWEEKS.length && next.length < 3; k++) {
+          const pr = fixtureFor(mid, k)?.pair;
           if (pr) next.push({ k, opp: pr[0] === mid ? pr[1] : pr[0] });
         }
         return next.length ? `<h3 style="margin-top:12px">Next three</h3>
@@ -13249,7 +13251,7 @@ function reviewArticle(last, pick) {
    from the current table all season (seeds + points-based QF handicaps firm
    up as the table does), then the real thing once GW33 settles */
 function bracketCard() {
-  const po = playoffState();
+  const po = playoffDraw();
   const rows = standingsBefore(REGULAR_GWS).rows;
   const seeds = po ? po.seeds : rows.slice(0, 8).map(r => r.id);
   if (seeds.length < 8) return '';
@@ -13260,43 +13262,45 @@ function bracketCard() {
   const qfs = po ? po.qfs : [[seeds[0], seeds[7]], [seeds[3], seeds[4]], [seeds[2], seeds[5]], [seeds[1], seeds[6]]];
   const hcaps = po ? po.handicaps : qfs.map(([a, b]) => qfHandicap(tablePts[a] || 0, tablePts[b] || 0));
   const seedNo = id => seeds.indexOf(id) + 1;
-  const box = (a, b, { hcap = 0, score = null, winner = null, labelA = '', labelB = '' } = {}) =>
-    `<div class="br-tie">${[a, b].map((id, j) => id == null
-      ? `<div class="br-side br-tbd muted">${j ? labelB : labelA}</div>`
-      : `<div class="br-side${winner != null ? (winner === id ? ' br-won' : ' br-out') : ''}">
+  const box = (a, b, { gw = null, hcap = 0, score = null, winner = null, labelA = '', labelB = '' } = {}) => {
+    const link = gw != null && a != null && b != null;
+    return `<${link ? 'button' : 'div'} class="br-tie"${link ? ` type="button" data-mu="${a}:${b}:${gw}"` : ''}>${[a, b].map((id, j) => id == null
+      ? `<span class="br-side br-tbd muted">${j ? labelB : labelA}</span>`
+      : `<span class="br-side${winner != null ? (winner === id ? ' br-won' : ' br-out') : ''}">
           <span class="br-seed">${seedNo(id)}</span>${kitSvg(id, 15)}<span class="br-name">${esc(teamName(id))}</span>
           ${j === 0 && hcap ? `<span class="gold br-hcap" title="Head start — the full table-Points gap between the pair">+${hcap}</span>` : ''}
           ${score ? `<span class="br-pts">${score[j]}</span>` : ''}
-        </div>`).join('')}</div>`;
+        </span>`).join('')}</${link ? 'button' : 'div'}>`;
+  };
   const qfCol = qfs.map((pair, k) => {
     const sc = po && gwStatus(po.qfIdx) !== 'upcoming'
       ? [gwManagerPoints(pair[0], po.qfIdx) + hcaps[k], gwManagerPoints(pair[1], po.qfIdx)] : null;
-    return box(pair[0], pair[1], { hcap: hcaps[k], score: sc, winner: po?.qfWinners ? po.qfWinners[k] : null });
+    return box(pair[0], pair[1], { gw: po?.qfIdx, hcap: hcaps[k], score: sc, winner: po?.qfWinners ? po.qfWinners[k] : null });
   }).join('');
   const semiPairs = po?.semis || [[null, null], [null, null]];
   const semiScore = po?.semis && gwStatus(po.semiIdx) !== 'upcoming'
     ? po.semis.map(([a, b]) => [gwManagerPoints(a, po.semiIdx), gwManagerPoints(b, po.semiIdx)]) : null;
   const semiCol = semiPairs.map((pair, k) => box(pair[0], pair[1], {
-    score: semiScore ? semiScore[k] : null,
+    gw: po?.semiIdx, score: semiScore ? semiScore[k] : null,
     winner: po?.semiWinners ? po.semiWinners[k] : null,
     labelA: k === 0 ? 'Winner 1v8' : 'Winner 3v6', labelB: k === 0 ? 'Winner 4v5' : 'Winner 2v7',
   })).join('');
   let finalBox;
   if (po?.semiWinners) {
     const [x, y] = po.semiWinners;
-    const played = po.finalIdx.filter(i => gwStatus(i) !== 'upcoming');
-    const agg = played.reduce((t, i) => [t[0] + gwManagerPoints(x, i), t[1] + gwManagerPoints(y, i)], [0, 0]);
-    finalBox = box(x, y, { score: played.length ? agg : null, winner: po.champion });
+    const series = finalSeries(po, x, y);
+    finalBox = `<p class="po-note">${series.label}</p>`
+      + box(x, y, { score: series.wins, winner: po.champion })
+      + `<p class="po-note">${series.aggregate}${series.note}</p>` + legLinks(po);
   } else finalBox = box(null, null, { labelA: 'SF winner', labelB: 'SF winner' });
   return `<div class="card"><h2>The Playoff Bracket${po ? '' : ' <span class="tag">projected</span>'}</h2>
     <p class="muted" style="font-size:11.5px;margin-bottom:8px">${po
-      ? 'Top eight. Handicap quarter-finals, fixed bracket, three-legged final. Ties: higher seed.'
+      ? 'Quarter-final head starts included. Higher seed through if level. The final goes on legs won, then aggregate, then higher seed.'
       : ''}</p>
     <div class="bracket">
       <div class="br-col"><p class="br-stage">Quarter-finals &middot; GW34</p>${qfCol}</div>
       <div class="br-col"><p class="br-stage">Semi-finals &middot; GW35</p>${semiCol}</div>
-      <div class="br-col"><p class="br-stage">The Final &middot; GW36&ndash;38</p>${finalBox}
-        ${po?.champion ? `<p style="text-align:center;margin-top:8px;font-size:15px">&#127942; <b>${esc(teamName(po.champion))}</b></p>` : ''}</div>
+      <div class="br-col"><p class="br-stage">The Final &middot; GW36&ndash;38</p>${finalBox}</div>
     </div></div>`;
 }
 
@@ -14663,6 +14667,7 @@ function bindDash() {
   if (ds) ds.onclick = () => { spectating = false; localStorage.removeItem(SPECT_KEY); whoami = null; forceIdentity = true; render(); };
   document.querySelectorAll('[data-goto]').forEach(b => b.onclick = () => {
     if (b.dataset.goto === 'team') return openMySquad(whoami, nextEditableGw());
+    if (b.dataset.goto === 'h2h') h2hView.gw = null;
     if (b.dataset.goto === 'transfers') transfersView.tab = b.dataset.trstart || 'history'; // Latest business still opens the record.
     state.view = b.dataset.goto; save(); render();
   });
@@ -14733,8 +14738,96 @@ function playoffState() {
   }
   return { seeds, qfs, handicaps, qfIdx, qfWinners, semis, semiIdx, semiWinners, finalIdx, champion };
 }
+// Presentation only. Keep the round robin out of the knockout rounds so
+// neither the table nor the seeding can ever count a playoff as a league game.
+function playoffDraw() {
+  return passCached('playoffs', 0, 0, playoffState);
+}
+function knockoutTies(i, po = playoffDraw()) {
+  if (!po) return [];
+  const pairs = i === po.qfIdx ? po.qfs : i === po.semiIdx ? po.semis
+    : po.finalIdx.includes(i) && po.semiWinners ? [po.semiWinners] : [];
+  return (pairs || []).map((pair, k) => ({
+    pair, i, po, bonus: i === po.qfIdx ? po.handicaps[k] : 0,
+    winner: i === po.qfIdx ? po.qfWinners?.[k] : i === po.semiIdx ? po.semiWinners?.[k] : null,
+  }));
+}
+function fixtureFor(mid, i) {
+  if (i >= REGULAR_GWS) return knockoutTies(i).find(t => t.pair.includes(mid));
+  const pair = pairingsFor(i).find(pr => pr.includes(mid));
+  return pair && { pair, i, bonus: 0 };
+}
+const headStart = (tie, mid) => tie?.pair[0] === mid ? tie.bonus : 0;
+function fixtureScore(mid, i, tie) {
+  const extra = headStart(tie, mid);
+  return gwStatus(i) === 'upcoming' ? projectedGwScore(mid, i) + extra : liveScoreHtml(mid, i, extra);
+}
+function stageName(i) {
+  return i === REGULAR_GWS ? 'Quarter-final' : i === REGULAR_GWS + 1 ? 'Semi-final' : `Final · leg ${i - REGULAR_GWS - 1} of 3`;
+}
+function waitingForDraw(i) {
+  return 'Waiting for ' + (i === REGULAR_GWS ? 'the final league table' : i === REGULAR_GWS + 1 ? 'the quarter-final results' : 'the semi-final results') + '.';
+}
+// A live leg can change. Count legs and the aggregate over the same
+// completed games and leave the current score on its own gameweek.
+function finalSeries(po, a, b) {
+  const wins = [0, 0], agg = [0, 0];
+  const done = po.finalIdx.filter(i => gwStatus(i) === 'final');
+  for (const i of done) {
+    const x = gwManagerPoints(a, i), y = gwManagerPoints(b, i);
+    agg[0] += x; agg[1] += y;
+    if (x !== y) wins[x > y ? 0 : 1]++;
+  }
+  const label = done.length === 0 || done.length === 3 ? 'Legs won' : `Legs won after ${done.length} of 3`;
+  const note = po.champion == null ? '' : ` · &#127942; <b>${esc(teamName(po.champion))}</b> — champions of The League`
+    + (wins[0] !== wins[1] ? '' : agg[0] !== agg[1] ? ' on aggregate' : ' as higher seed');
+  return { wins, label, aggregate: `Aggregate ${agg.join('–')}`, note };
+}
+function seriesLine(po, a, b) {
+  const f = finalSeries(po, a, b);
+  return `<p class="po-note"><b>${f.label} ${f.wins.join('–')}</b> · ${f.aggregate}${f.note}</p>`;
+}
+function legLinks(po) {
+  const [a, b] = po.semiWinners;
+  return `<div class="po-legs">${po.finalIdx.map(i => {
+    const st = gwStatus(i);
+    const score = st === 'upcoming' ? '' : ` · ${gwManagerPoints(a, i)}–${gwManagerPoints(b, i)}${st === 'final' ? '' : ' live'}`;
+    return `<button type="button" class="btn small ghost" data-mu="${a}:${b}:${i}">GW${GAMEWEEKS[i].n}${score}</button>`;
+  }).join('')}</div>`;
+}
+// The regular win bar assumes a draw earns a table point. Keep the players
+// left to play and projections, but explain the actual route through here.
+function knockoutNote(tie, a, b, scope) {
+  const { po, i, bonus, winner } = tie;
+  const high = po.seeds.indexOf(a) < po.seeds.indexOf(b) ? a : b;
+  let note = po.finalIdx.includes(i) ? seriesLine(po, a, b)
+    : `<p class="po-note">${bonus ? `${esc(teamName(tie.pair[0]))} +${bonus} included · ` : ''}
+        ${winner != null ? `<b>${esc(teamName(winner))} through</b>`
+          + (gwManagerPoints(a, i) + headStart(tie, a) === gwManagerPoints(b, i) + headStart(tie, b) ? ' as higher seed' : '')
+          : `${esc(teamName(high))} go through if level`}</p>`;
+  if (scope && gwStatus(i) !== 'final' && gwUnderway(i)) {
+    const m = matchNeeds(a, b, i);
+    for (const side of [m.left, m.right]) {
+      side.current += headStart(tie, side.mid);
+      side.projected += headStart(tie, side.mid);
+    }
+    note += matchProjectionRow(m, i, scope);
+  }
+  return `<div class="prob-wrap">${note}</div>`;
+}
+function knockoutRow(tie) {
+  const { pair: [a, b], i, po, winner, bonus } = tie;
+  const score = gwStatus(i) === 'upcoming' ? 'GW' + GAMEWEEKS[i].n
+    : liveScoreHtml(a, i, bonus) + ' – ' + liveScoreHtml(b, i);
+  const seed = id => `<span class="fx-chip"><small class="muted">${ord(po.seeds.indexOf(id) + 1)}</small></span>`;
+  return `<button type="button" class="h2h-fx fx-row po-link" data-mu="${a}:${b}:${i}">
+      <span class="fx-name fx-l${a === winner ? ' h2h-win' : ''}">${esc(teamName(a))}${bonus ? ` <span class="gold">+${bonus}</span>` : ''}</span>
+      ${seed(a)}<span class="fx-score">${score}</span>${seed(b)}
+      <span class="fx-name${b === winner ? ' h2h-win' : ''}">${esc(teamName(b))}</span>
+    </button>`;
+}
 function playoffCard() {
-  const po = playoffState();
+  const po = playoffDraw();
   if (!po) {
     return `<div class="card" style="margin-bottom:18px"><h2>The Playoffs</h2>
       <ul class="rule-list">
@@ -14745,36 +14838,19 @@ function playoffCard() {
         <li>Ties anywhere else: the higher seed advances.</li>
       </ul></div>`;
   }
-  const seedNo = id => po.seeds.indexOf(id) + 1;
   const stageHead = t => `<p class="muted" style="font-size:11px;margin:10px 0 2px;text-transform:uppercase;letter-spacing:.06em">${t}</p>`;
-  const tieRow = (a, b, score, hcap) => `<div class="h2h-fx fx-row">
-      <span class="fx-name fx-l">${esc(teamName(a))}${hcap ? ` <span class="gold" style="font-size:11px" title="handicap — the higher seed starts +${hcap}">+${hcap}</span>` : ''}</span>
-      <span class="fx-chip"><small class="muted">${ord(seedNo(a))}</small></span>
-      <span class="fx-score">${score}</span>
-      <span class="fx-chip"><small class="muted">${ord(seedNo(b))}</small></span>
-      <span class="fx-name">${esc(teamName(b))}</span></div>`;
-  const qfRows = po.qfs.map(([a, b], k) => tieRow(a, b,
-    gwStatus(po.qfIdx) === 'upcoming' ? 'GW34' : `${gwManagerPoints(a, po.qfIdx) + po.handicaps[k]} – ${gwManagerPoints(b, po.qfIdx)}`,
-    po.handicaps[k])).join('');
-  const semiRows = po.semis ? po.semis.map(([a, b]) => tieRow(a, b,
-    gwStatus(po.semiIdx) === 'upcoming' ? 'GW35' : `${gwManagerPoints(a, po.semiIdx)} – ${gwManagerPoints(b, po.semiIdx)}`)).join('') : '';
+  const qfRows = knockoutTies(po.qfIdx, po).map(knockoutRow).join('');
+  const semiRows = knockoutTies(po.semiIdx, po).map(knockoutRow).join('');
   let finalRows = '';
   if (po.semiWinners) {
     const [x, y] = po.semiWinners;
-    const played = po.finalIdx.filter(i => gwStatus(i) !== 'upcoming');
-    if (!played.length) finalRows = tieRow(x, y, 'GW36–38');
-    else {
-      const legs = played.map(i => `${gwManagerPoints(x, i)}–${gwManagerPoints(y, i)}`);
-      const agg = played.reduce((t, i) => [t[0] + gwManagerPoints(x, i), t[1] + gwManagerPoints(y, i)], [0, 0]);
-      finalRows = tieRow(x, y, `${agg[0]} – ${agg[1]}`)
-        + `<p class="muted" style="font-size:11px;text-align:center;margin:2px 0 0">legs: ${legs.join(' · ')}${played.length < 3 ? ` · ${3 - played.length} to play` : ' · aggregate'}</p>`;
-    }
+    finalRows = `<p class="po-note">${esc(teamName(x))} v ${esc(teamName(y))}</p>`
+      + seriesLine(po, x, y) + legLinks(po);
   }
   return `<div class="card" style="margin-bottom:18px"><h2>The Playoffs</h2>
-    ${stageHead('Quarter-finals · GW34 · handicaps apply')}${qfRows}
+    ${stageHead('Quarter-finals · GW34 · head starts included')}${qfRows}
     ${po.semis ? stageHead('Semi-finals · GW35') + semiRows : ''}
     ${finalRows ? stageHead('The Final · GW36–38 · three legs') + finalRows : ''}
-    ${po.champion ? `<p style="text-align:center;font-size:16px;margin-top:10px">&#127942; <b>${esc(teamName(po.champion))}</b> — champions of The League 2026/27</p>` : ''}
   </div>`;
 }
 
@@ -14806,6 +14882,18 @@ function drawScorecard(id, shell, html) {
 }
 let muView = 'pitch';
 function showMatchup(a, b, i) {
+  // Opening a knockout scorecard from a tap also needs the full season to
+  // seed the draw. Share that work just for this draw, as render() does.
+  if (i >= REGULAR_GWS && !passMemo) return inPass(() => showMatchup(a, b, i));
+  const tie = i < REGULAR_GWS ? null : knockoutTies(i).find(t => t.pair.includes(a) && t.pair.includes(b));
+  if (i >= REGULAR_GWS && !tie) {
+    // An earlier result changed with this card still open.
+    const ov = drawScorecard('muOverlay', '<div class="card mu-card"></div>',
+      '<p>The draw has changed. Check Matches for the latest ties.</p><button class="btn small" id="muClose">Close</button>');
+    ov.onclick = e => { if (e.target === ov || e.target.id === 'muClose') closeOv(ov); };
+    ov.refreshScorecard = () => showMatchup(a, b, i);
+    return;
+  }
   const started = gwStatus(i) !== 'upcoming';
   const effInfo = {};
   // pending: the sub hasn't been awarded yet, but his club is finished and the
@@ -14855,7 +14943,7 @@ function showMatchup(a, b, i) {
     .map(p => `<div class="lrow" style="font-size:12px"><span class="pos-badge pos-${p.pos}">${p.pos}</span>${pname(p)}<span class="sp-pts ${started && gwPlayerPoints(p.id, i) > 0 ? 'gold' : 'muted'}" style="margin-left:auto">${started ? gwPlayerPoints(p.id, i) : playerXp(p).toFixed(1)}</span></div>`).join('')}
     ${benchOf(mid).map(p => `<div class="lrow" style="font-size:11.5px;opacity:.65"><span class="pos-badge pos-${p.pos}">${p.pos}</span>${pname(p)}<span class="xi-chip">bench</span><span class="sp-pts muted" style="margin-left:auto">${started ? gwPlayerPoints(p.id, i) : ''}</span></div>`).join('')}</div>`;
   const side = mid => `<div class="mu-side">
-    <h3 style="text-align:center">${crestSvg(mid, 15)} ${kitSvg(mid)} ${esc(teamName(mid))} <b class="gold">${started ? liveScoreHtml(mid, i) : projectedGwScore(mid, i)}</b></h3>
+    <h3 style="text-align:center">${crestSvg(mid, 15)} ${kitSvg(mid)} ${esc(teamName(mid))} <b class="gold">${fixtureScore(mid, i, tie)}</b></h3>
     ${gafferFor(mid) ? `<p class="muted" style="text-align:center;font-size:10.5px;margin:-4px 0 4px">${gafferChip(mid)}</p>` : ''}
     <p style="text-align:center;font-size:10.5px;margin:-2px 0 4px">${lineupStamp(mid, i)}</p>
     ${muView === 'pitch' ? sidePitch(mid) : sideTable(mid)}
@@ -14866,15 +14954,15 @@ function showMatchup(a, b, i) {
         <button class="btn small ${muView === 'pitch' ? '' : 'ghost'}" id="muPitch">Pitch</button>
         <button class="btn small ${muView === 'table' ? '' : 'ghost'}" id="muTable">Table</button>
       </div>
-      <p class="venue-line" style="flex:1;margin:0">GW${GAMEWEEKS[i].n} &middot; at ${esc(stadium(a))} &middot; Att ${attendance(a, b, i).toLocaleString()}${gwStatus(i) === 'final' ? ' &middot; full time' : ''}</p>
+      <p class="venue-line" style="flex:1;margin:0">GW${GAMEWEEKS[i].n} &middot; ${tie ? stageName(i) + ' &middot; ' : ''}at ${esc(stadium(a))} &middot; Att ${attendance(a, b, i).toLocaleString()}${gwStatus(i) === 'final' ? ' &middot; full time' : ''}</p>
       <button class="btn ghost small" id="muClose">&#10005;</button>
     </div>
     <div class="h2h-fx mu-scoreline fx-hero">
       <span class="fx-side">${kitSvg(a, 28)}<b>${esc(teamName(a))}</b></span>
-      <span class="fx-score${started ? '' : ' projected'}">${started ? '' : '<span class="proj-tag">proj</span> '}${started ? liveScoreHtml(a, i) : projectedGwScore(a, i)} &ndash; ${started ? liveScoreHtml(b, i) : projectedGwScore(b, i)}</span>
+      <span class="fx-score${started ? '' : ' projected'}">${started ? '' : '<span class="proj-tag">proj</span> '}${fixtureScore(a, i, tie)} &ndash; ${fixtureScore(b, i, tie)}</span>
       <span class="fx-side">${kitSvg(b, 28)}<b>${esc(teamName(b))}</b></span>
     </div>
-    ${winProbBar(a, b, i, (whoami === a || whoami === b) ? whoami : null, 'match')}
+    ${tie ? knockoutNote(tie, a, b, 'match') : winProbBar(a, b, i, (whoami === a || whoami === b) ? whoami : null, 'match')}
     ${deadlineCallHtml(a, b, i)}
     ${adStrip(a * 1009 + b * 31 + i, 4, a)}
     <div class="mu-grid">${side(a)}${side(b)}</div>
@@ -14899,11 +14987,11 @@ function bindH2H() {
   });
   const prev = $('#gwPrev'), next = $('#gwNext');
   if (prev) prev.onclick = () => { h2hView.gw = Math.max(0, h2hView.gw - 1); render(); };
-  if (next) next.onclick = () => { h2hView.gw = Math.min(REGULAR_GWS - 1, h2hView.gw + 1); render(); };
+  if (next) next.onclick = () => { h2hView.gw = Math.min(GAMEWEEKS.length - 1, h2hView.gw + 1); render(); };
   const cp = $('#copyPreview');
   if (cp) cp.onclick = e => {
     e.stopPropagation();
-    const txt = gwPreviewText(currentGwIndex());
+    const txt = gwPreviewText(h2hView.gw);
     if (!txt) return;
     (navigator.clipboard?.writeText(txt) || Promise.reject()).then(
       () => toast('Preview copied — paste straight into the chat'),
@@ -15062,7 +15150,6 @@ function gwPreviewCard(i) {
 }
 
 function viewH2H() {
-  const cur = currentGwIndex();
   // the standings table itself moved to the League Table page (Ben, 1 Aug:
   // "the head to head table is what should be in the league table") — this
   // page is Matches: fixtures, preview, playoffs, points grid, crystal ball
@@ -15070,7 +15157,9 @@ function viewH2H() {
     // the Matches page opens on the league's front-page gameweek — the
     // settled round stays up as THE result until the post-round waiver run
     // has processed (leagueGwIndex; Ben, 25 Aug)
-    if (h2hView.gw == null) h2hView.gw = Math.min(leagueGwIndex(), REGULAR_GWS - 1);
+    const front = leagueGwIndex();
+    if (h2hView.gw == null || h2hView.gw === h2hView.front) h2hView.gw = front;
+    h2hView.front = front;
     const i = h2hView.gw, g = GAMEWEEKS[i];
     const st = gwStatus(i);
     const tag = st === 'final' ? '<span class="tag">FT</span>'
@@ -15083,10 +15172,17 @@ function viewH2H() {
         <span style="margin-left:auto;display:flex;gap:6px;align-items:center;flex:none">
           <button class="btn ghost small" id="gwPrev" ${i === 0 ? 'disabled' : ''}>&#8249; Previous</button>
           <span class="tag">${g.n}</span>
-          <button class="btn ghost small" id="gwNext" ${i >= REGULAR_GWS - 1 ? 'disabled' : ''}>Next &#8250;</button>
+          <button class="btn ghost small" id="gwNext" ${i >= GAMEWEEKS.length - 1 ? 'disabled' : ''}>Next &#8250;</button>
         </span>
       </h2>
-      ${pairingsFor(i).map(([a, b]) => {
+      ${i >= REGULAR_GWS ? (() => {
+        const ties = knockoutTies(i);
+        const heading = i === REGULAR_GWS ? 'Quarter-finals · head starts included' : i === REGULAR_GWS + 1 ? 'Semi-finals' : stageName(i);
+        return `<h3>${heading}</h3>` + (!ties.length ? `<p class="muted">${waitingForDraw(i)}</p>`
+          : ties.map(knockoutRow).join('') + (i > REGULAR_GWS + 1
+            ? seriesLine(ties[0].po, ...ties[0].pair)
+            : '<p class="po-note">Higher seed through if level.</p>'));
+      })() : pairingsFor(i).map(([a, b]) => {
         const pa = st === 'upcoming' ? '–' : gwManagerPoints(a, i);
         const pb = st === 'upcoming' ? '–' : gwManagerPoints(b, i);
         const aWin = st === 'final' && pa > pb, bWin = st === 'final' && pb > pa;
@@ -15141,7 +15237,7 @@ function viewH2H() {
   // the points grid and the Crystal Ball moved to the Data Room's League data
   // (Marc, 14 Sept 2026) — this page is for the matches themselves
   return `${matchesCard}
-  ${gwPreviewCard(cur)}
+  ${gwPreviewCard(h2hView.gw)}
   ${playoffCard()}
   ${vidiCard()}`;
 }

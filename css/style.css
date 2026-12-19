@@ -767,7 +767,18 @@ input.auto-rank { -moz-appearance: textfield; appearance: textfield; }
 @media (max-width: 350px) { .prog-draft-receipts { grid-template-columns: 1fr; } }
 .gz-close { position: sticky; top: 0; float: right; z-index: 2; margin-left: 8px; }
 
-/* the playoff bracket (Data Room) */
+/* The playoff bracket and tap-through fixtures. */
+button.po-link, button.br-tie {
+  display: block; width: 100%; font-family: inherit; color: inherit; text-align: left; cursor: pointer;
+}
+button.po-link { display: grid; background: transparent; border: 0; border-bottom: 1px solid var(--line); }
+button.po-link.fx-hero { border: 0; }
+button.br-tie { padding: 0; }
+button.po-link:hover, button.br-tie:hover { background: rgba(45,212,167,.07); }
+.po-note { color: var(--muted); text-align: center; font-size: 12px; line-height: 1.45; margin: 4px 0; overflow-wrap: anywhere; }
+.po-note b { color: var(--text); }
+.po-legs { display: flex; justify-content: center; gap: 4px; flex-wrap: wrap; }
+.po-legs .btn.small { padding: 8px 6px; min-height: 36px; font-size: 11px; }
 .bracket { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .br-col { display: flex; flex-direction: column; justify-content: space-around; gap: 8px; min-width: 0; }
 .br-stage { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin: 0 0 2px; }
