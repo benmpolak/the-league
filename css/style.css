@@ -309,7 +309,7 @@ input:focus, select:focus { border-color: var(--accent-dim); }
   .data-tabs .btn.small { min-height: 36px; padding: 5px 1px; font-size: clamp(10px, 2.8vw, 12px); white-space: normal; }
   [data-grid] .pool-table :is(td,th) { padding-inline: 5px; font-size: 12px; }
   [data-grid] .pool-table th { font-size: 10px; letter-spacing: .35px; }
-  [data-grid] :is(td,th) .tag { max-width: 100%; white-space: normal; }
+  [data-grid] :is(td,th) .tag { display: inline-block; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   [data-grid="players"] .headshot { display: none; }
   [data-grid="players"] tr > :nth-child(2) { min-width: 112px; }
   [data-grid="players"] [data-cmp] { width: 18px; height: 18px; }

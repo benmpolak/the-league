@@ -94,7 +94,9 @@ async function freshLink() {
   const link = await freshLink();
   const p1 = await newPage(ctx, { emailKey: EMAIL });
   await p1.goto(link, { waitUntil: 'domcontentloaded' });
-  await p1.waitForFunction(() => window.WCSync && WCSync.auth.user(), { timeout: 8000 });
+  // The auth listener can fire before completeLink resumes to clear the URL.
+  // Wait for both outcomes. A code left in the address bar still fails.
+  await p1.waitForFunction(() => window.WCSync && WCSync.auth.user() && !/oobCode/.test(location.search), { timeout: 8000 });
   const s1 = await settle(p1);
   chk('fresh link signs in as the manager', s1.signedIn && s1.email === EMAIL, JSON.stringify(s1));
   chk('fresh link: one-time code scrubbed from the URL', !/oobCode/.test(s1.search), s1.search);

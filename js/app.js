@@ -267,6 +267,10 @@ function pairingsFor(i) {
 
 /* ---------------- state ---------------- */
 const SYNC_OFF = new URLSearchParams(location.search).has('nosync');
+const PRIVATE_LISTS = ['claims', 'windowClaims', 'autolists', 'watchlists'];
+function clearPrivateLists(target) {
+  for (const key of PRIVATE_LISTS) target[key] = {};
+}
 let state = load() || freshState();
 
 /* ---------------- multiplayer (Firebase sync) ---------------- */
@@ -525,7 +529,7 @@ function applySharedSnapshot(data) {
   if (!data) {
     pendingLineups.clear();
     confirmedLineups.clear();
-    clearWindowSession();
+    clearPrivateSession();
     cloudHasData = false;
     // cloud league is empty. Only the commissioner's device may repopulate it;
     // everyone else treats empty cloud as the truth (so a deliberate reset sticks).
@@ -621,7 +625,7 @@ function applySharedSnapshot(data) {
     // that lodges a window list at private/{uid}/windowClaims. Without this the
     // public snapshot — which by design carries no window lists at all — kept
     // overwriting a lodged list with nothing, and it vanished off the screen.
-    if (netOn() && (k === 'claims' || k === 'autolists' || k === 'watchlists' || k === 'windowClaims')) continue;
+    if (netOn() && PRIVATE_LISTS.includes(k)) continue;
     state[k] = data[k] !== undefined ? data[k] : defaults[k];
   }
   applySquadRules(state.settings);
@@ -666,13 +670,17 @@ const pendingClaims = new Map();
 const pendingWindowClaims = new Map(), windowWrites = new Set();
 let windowClaimSession = 0, windowEcho = null;
 const claimOrderKey = list => JSON.stringify(toArr(list).map(c => [c.in, c.out]));
-function clearWindowSession() {
+function clearPrivateSession() {
   windowClaimSession++;
   pendingWindowClaims.clear();
   windowWrites.clear();
   windowEcho = null;
-  if (netOn()) state.windowClaims = {};
-  if (demoBackup) demoBackup.windowClaims = {};
+  _pendingPrivate = undefined;
+  privateClaimsOwner = null;
+  claimsEchoAt = claimsAwaitingAt = 0;
+  pendingClaims.clear();
+  if (netOn()) clearPrivateLists(state);
+  if (!SYNC_OFF && demoBackup) clearPrivateLists(demoBackup);
 }
 function applyPrivateNode(node) {
   const mid = membership?.managerId;
@@ -714,7 +722,7 @@ window.onPrivateSnapshot = node => {
 };
 window.onMembershipSnapshot = m => {
   const previous = whoami;
-  if (membership && membership.managerId !== m?.managerId) clearWindowSession();
+  if (membership && membership.managerId !== m?.managerId) clearPrivateSession();
   membership = m || null;
   membershipResolved = true;
   syncIdentity();
@@ -739,12 +747,7 @@ window.onAuthChanged = u => {
   // account switch must never flash or retain the old club either.
   membership = null;
   membershipResolved = !u;
-  _pendingPrivate = undefined;
-  privateClaimsOwner = null;
-  claimsEchoAt = claimsAwaitingAt = 0;
-  pendingClaims.clear();
-  clearWindowSession();
-  if (netOn()) state.claims = {};
+  clearPrivateSession();
   syncIdentity();
   render();
 };
@@ -819,7 +822,11 @@ function save() {
   // stats and fixtures re-fetch from the feed on load — persisting them would
   // balloon every save to multiple MB by spring and jank older phones
   try {
-    localStorage.setItem(LS_KEY, JSON.stringify({ ...state, matchStats: {}, fixtures: [], liveStats: null }));
+    // A shared browser can change manager before the next private snapshot.
+    // The offline game has no server copy, so it keeps its own lists.
+    const cached = { ...state, matchStats: {}, fixtures: [], liveStats: null };
+    if (!SYNC_OFF) clearPrivateLists(cached);
+    localStorage.setItem(LS_KEY, JSON.stringify(cached));
   } catch (e) { console.warn('[save]', e); }
 }
 // last season's FPL points (falls back to price until the new season's data rolls in)
@@ -1031,9 +1038,10 @@ function load() {
   try {
     const s = JSON.parse(localStorage.getItem(LS_KEY));
     if (s && !s.lineups) { s.lineups = {}; s.transfers = []; } // migrate pre-lineup saves
-    if (s && !s.claims) s.claims = {};
-    if (s && !s.autolists) s.autolists = {};
-    if (s && !s.watchlists) s.watchlists = {};
+    if (s) {
+      if (!SYNC_OFF) clearPrivateLists(s);
+      else for (const key of PRIVATE_LISTS) s[key] ||= {};
+    }
     if (s && !s.trades) s.trades = [];
     if (s && s.pins) delete s.pins; // PINs retired — real sign-in now
     if (s && !s.covenants) s.covenants = [];
@@ -1046,7 +1054,6 @@ function load() {
     if (s && !s.shirtNums) s.shirtNums = {};
     if (s && s.draftPool === undefined) s.draftPool = null;
     if (s && s.windowDraft === undefined) s.windowDraft = null;
-    if (s && (!SYNC_OFF || s.windowClaims === undefined)) s.windowClaims = {};
     if (s && !s.tradeBlock) s.tradeBlock = {};
     if (s && !s.heckles) s.heckles = {};
     if (s && !s.pressers) s.pressers = {};
@@ -10000,10 +10007,12 @@ function hubActor() {
   if (SANDBOX && transfersView.as != null && isCommissioner() && state.managers.some(m => m.id === transfersView.as)) return transfersView.as;
   return (whoami && whoami !== -1) ? whoami : state.managers[0].id;
 }
+// The Trough and the Data Room share the same pool, including when
+// signings land in the following gameweek.
+const inTroughPool = p => !hasLeft(p) && !arrivalLocked(p);
 function viewTransfers() {
   const mid = hubActor();
   const cur = currentGwIndex();
-  const ownedNow = ownedIdsAt(cur);
   // the man marked to go out now stays marked between claims, so he can
   // outlive his place in the squad (a claim lands, a trade, another phone).
   // Unmark him then, or Sign blames the position limits for a man who's gone.
@@ -10276,12 +10285,14 @@ function viewTransfers() {
     // not, so the way to sign them never scrolls out of sight.
     const bLines = basketCheck(mid);
     const bDead = bLines.find(l => l.why);
-    const signableNow = PLAYERS.filter(p => !ownedNow.has(p.id) && !arrivalLocked(p) && !onWaivers(p)).length;
+    const ownedNow = ownedIdsAt(tgwHub);
+    const poolNow = PLAYERS.filter(p => !ownedNow.has(p.id) && inTroughPool(p));
+    const signableNow = poolNow.filter(p => !onWaivers(p)).length;
     // the panel review (Toby, Marc, Wilko, Lee, 29 Nov 2026): with the Trough
     // shut the search box read "0 players sniffing about" over a full list,
     // and the help said "tap Sign" while every button said Claim. When nobody
     // can be signed, count the men waiting on waivers and say Claim.
-    const waitingNow = signableNow ? 0 : PLAYERS.filter(p => !ownedNow.has(p.id) && !arrivalLocked(p) && onWaivers(p)).length;
+    const waitingNow = signableNow ? 0 : poolNow.length;
     const verbNow = signableNow ? 'Sign' : 'Claim';
     // a tip, not a fixture: once read it can be put away for good on this
     // device. The basket itself is still offered on every Sign sheet.
@@ -11033,9 +11044,9 @@ function bindTransfers() {
       let pool = transfersView.scope === 'watch' ? watched.map(id => PLAYER_BY_ID[id])
         : transfersView.owner != null ? PLAYERS.filter(p => ownedBy[p.id] === transfersView.owner)
         : transfersView.scope === 'all' ? [...PLAYERS]
-        : transfersView.scope === 'waivers' ? PLAYERS.filter(p => !owned.has(p.id) && !arrivalLocked(p) && onWaivers(p) && !hasLeft(p))
-        : transfersView.scope === 'free' ? PLAYERS.filter(p => !owned.has(p.id) && !arrivalLocked(p) && !onWaivers(p) && !hasLeft(p))
-        : PLAYERS.filter(p => !owned.has(p.id) && !arrivalLocked(p) && !hasLeft(p));
+        : transfersView.scope === 'waivers' ? PLAYERS.filter(p => !owned.has(p.id) && inTroughPool(p) && onWaivers(p))
+        : transfersView.scope === 'free' ? PLAYERS.filter(p => !owned.has(p.id) && inTroughPool(p) && !onWaivers(p))
+        : PLAYERS.filter(p => !owned.has(p.id) && inTroughPool(p));
       if (trPosOn().length) pool = pool.filter(p => trPosOn().includes(p.pos));
       if (transfersView.club) pool = pool.filter(p => p.team === transfersView.club);
       if (q) pool = pool.filter(p => normName(p.name).includes(q) || normName(p.team).includes(q) || normName(p.club).includes(q));
@@ -15806,6 +15817,8 @@ function managerPerformanceCard() {
 }
 const tablePhone = matchMedia('(max-width: 700px)');
 tablePhone.addEventListener('change', () => {
+  // The Trough controls and default stats columns change markup on rotation.
+  if (document.querySelector('#trSearch, #dxQ')) return render();
   document.querySelectorAll('.standings-table .bd-tr td[colspan]').forEach(td => {
     if (td.colSpan !== 4) td.colSpan = tablePhone.matches ? 5 : 10;
   });
@@ -16124,14 +16137,15 @@ function playerExplorerBody() {
   const live = seasonHasStats();
   const cols = STAT_COLS(live);
   const ownedBy = {};
-  for (const m of state.managers) for (const p of managerSquad(m.id)) ownedBy[p.id] = m.id;
+  const landing = transferGw();
+  for (const m of state.managers) for (const p of squadAt(m.id, landing)) ownedBy[p.id] = m.id;
   const q = normName(dataView.q || '');
   let pool = dataView.owner != null ? PLAYERS.filter(p => ownedBy[p.id] === dataView.owner)
     : dataView.scope === 'owned' ? PLAYERS.filter(p => ownedBy[p.id] != null)
     // claim-only: dropped, and waiting on the next waiver run before the Trough
     // reopens them to anyone (Marc, 10 Aug)
-    : dataView.scope === 'waivers' ? PLAYERS.filter(p => ownedBy[p.id] == null && !arrivalLocked(p) && onWaivers(p))
-    : dataView.scope === 'free' ? PLAYERS.filter(p => ownedBy[p.id] == null && !onWaivers(p))
+    : dataView.scope === 'waivers' ? PLAYERS.filter(p => ownedBy[p.id] == null && inTroughPool(p) && onWaivers(p))
+    : dataView.scope === 'free' ? PLAYERS.filter(p => ownedBy[p.id] == null && inTroughPool(p) && !onWaivers(p))
     : [...PLAYERS];
   if (dataView.pos) pool = pool.filter(p => p.pos === dataView.pos);
   if (dataView.club) pool = pool.filter(p => p.team === dataView.club);
@@ -16215,6 +16229,8 @@ function playerExplorerBody() {
           <td><input type="checkbox" data-cmp="${p.id}" ${picked ? 'checked' : ''} aria-label="Compare ${esc(p.name)}"></td>
           <td><span class="pos-badge pos-${p.pos}">${p.pos}</span> ${photoImg(p)} ${pname(p)} <span class="muted" style="font-size:11px">${esc(p.club)}</span></td>
           <td>${om != null ? `<span class="tag">${esc(teamName(om))}</span>`
+            : hasLeft(p) ? '<span class="muted">Left league</span>'
+            : arrivalLocked(p) ? '<span class="tag">Window Waiver</span>'
             : onWaivers(p) ? '<span class="tag" title="Claim-only until the next waiver run">On waivers</span>'
             : '<span class="muted" style="font-size:11.5px">Trough</span>'}</td>
           ${cols.map(c => `<td class="num${c.cls || ''}">${c.v(m, p)}</td>`).join('')}
@@ -16245,13 +16261,17 @@ function bindExplorer() {
     const el = document.getElementById(id);
     if (el) el.onchange = e => { dataView = { ...dataView, [key]: e.target.value, limit: 40 }; redraw(false); };
   };
-  pick('dxScope', 'scope'); pick('dxPos', 'pos'); pick('dxClub', 'club');
+  pick('dxPos', 'pos'); pick('dxClub', 'club');
+  $('#dxScope').onchange = e => {
+    dataView = { ...dataView, scope: e.target.value, owner: null, limit: 40 };
+    redraw(false);
+  };
   const mm = document.getElementById('dxMin');
   if (mm) mm.onchange = e => { dataView = { ...dataView, minMin: +e.target.value, limit: 40 }; redraw(false); };
   bindStatWindow(document, () => dataView.win,
     w => { dataView = { ...dataView, win: w, limit: 40 }; }, () => redraw(false));
   const dxo = $('#dxOwner');
-  if (dxo) dxo.onchange = e => { dataView = { ...dataView, owner: e.target.value === '' ? null : +e.target.value, limit: 40 }; redraw(false); };
+  if (dxo) dxo.onchange = e => { dataView = { ...dataView, scope: 'all', owner: e.target.value === '' ? null : +e.target.value, limit: 40 }; redraw(false); };
   // comparison: tick two, then Compare. A third tick replaces the older pick
   // rather than refusing — refusing makes you hunt for what to untick.
   document.querySelectorAll('[data-cmp]').forEach(cb => cb.onchange = () => {

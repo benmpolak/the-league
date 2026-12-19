@@ -91,7 +91,15 @@ const base = new URL(process.env.TEST_BASE_URL || 'http://localhost:8125');
       window.onPrivateSnapshot({ windowClaims: [second, first] });
       calls.shift().resolve({ ok: true }); await tick();
       check(order() === [second.in, first.in].join() && /changed again/.test(msg()), 'newer private order beats the earlier receipt');
+      window.onPrivateSnapshot({ windowClaims: [second, first], claims: { [gw]: [first] },
+        autolist: [first.in], watchlist: [second.in] });
+      const stored = JSON.parse(localStorage.getItem(LS_KEY));
+      const lists = ['windowClaims', 'claims', 'watchlists', 'autolists'];
+      check(lists.every(k => Object.keys(state[k]).length && !Object.keys(stored[k]).length), 'private lists stay in memory only');
+      localStorage.setItem(LS_KEY, JSON.stringify(state)); // old cache, prior to the fix
       const reloaded = load();
+      check(lists.every(k => !Object.keys(reloaded[k]).length), 'older synced save cannot restore private lists');
+      save();
       check(reloaded?.phase === 'season' && !Object.keys(reloaded.windowClaims).length, 'online reload keeps season but waits for private data');
       for (const isWindow of [true, false]) {
         const tab = isWindow ? 'window' : 'claims', targets = isWindow ? pen : week;
@@ -116,6 +124,7 @@ const base = new URL(process.env.TEST_BASE_URL || 'http://localhost:8125');
       setWindowClaims(mid, [first]); await tick();
       setWindowClaims(mid, [first, second]); await tick();
       window.onAuthChanged({ uid: 'b' });
+      check(lists.every(k => !Object.keys(state[k]).length), 'account switch clears all four lists immediately');
       window.onMembershipSnapshot({ managerId: 2, role: 'manager' });
       window.onPrivateSnapshot({});
       calls.shift().resolve({ ok: true }); await tick();

@@ -51,7 +51,10 @@ const executablePath = process.env.CHROME_BIN || '/Applications/Google Chrome.ap
             const b = rect(e);
             return b.width > 0 && b.bottom <= floor && e.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
           };
+          const owned = ownedIdsAt(transferGw());
+          const expected = PLAYERS.filter(p => !owned.has(p.id) && !hasLeft(p) && !arrivalLocked(p) && onWaivers(p) !== open);
           return {
+            countMatches: document.querySelector('#trSearch').placeholder.includes(expected.length + (open ? ' available' : ' on waivers')),
             width: innerWidth, open: troughWindow().open, floor,
             tabs: tabs.length === 6 && new Set(tabs.map(t => Math.round(rect(t).top))).size === 1,
             tip: !!document.querySelector('.basket-hint'), count: rows.filter(row => rect(row).bottom <= floor).length,
@@ -63,7 +66,7 @@ const executablePath = process.env.CHROME_BIN || '/Applications/Google Chrome.ap
           };
         }, open);
         console.log(r);
-        assert.ok(r.open === open && r.tabs && r.tip === open && r.controls && r.actions && !r.overflow && r.count >= 2 && r.verb === (open ? 'Sign' : 'Claim'));
+        assert.ok(r.countMatches && r.open === open && r.tabs && r.tip === open && r.controls && r.actions && !r.overflow && r.count >= 2 && r.verb === (open ? 'Sign' : 'Claim'));
       }
       const toggles = await p.evaluate(() => {
         const picker = document.querySelector('#trOwner');
@@ -85,6 +88,11 @@ const executablePath = process.env.CHROME_BIN || '/Applications/Google Chrome.ap
       });
       assert.ok(toggles, 'Scope replaces the squad, Watch can be tapped twice and Scouting tools fits');
     }
+    await p.setViewport({ width: 844, height: 390, isMobile: true, hasTouch: true });
+    await p.waitForFunction(() => !document.querySelector('.tr-pool-tabs'));
+    await p.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+    await p.waitForFunction(() => document.querySelector('.tr-pool-tabs'));
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth === innerWidth), 'rotating back to portrait fits the page');
     const afterDrop = await p.evaluate(() => {
       const sel = document.querySelector('#trOut');
       sel.selectedIndex = 1;
