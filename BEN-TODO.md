@@ -8,6 +8,46 @@ Raised from Toby's sandbox testing session, 12 Aug 2026. Branch:
 
 ---
 
+## 12. THE EMULATOR JOB IS DOWN: firebase-tools NOW WANTS JAVA 25 (19 Dec)
+
+Yours because it is CI, and because the fix is a version decision rather than
+a line of app code.
+
+`test.yml`'s **emulator** job has failed since 19 Dec. The whole of it:
+
+```
+Error: firebase-tools no longer supports Java version before 25.
+Please install a JDK at version 25 or above to get a compatible runtime.
+```
+
+`firebase-tools` is unpinned, so CI takes the newest on every run, and the
+newest now refuses the runner's JDK. Nothing in the app changed — it broke
+between a green run on 16 Dec and the next push on the 19th, with only bot
+commits in between. It will fail for whoever pushes next, whatever they push.
+
+### What it is costing right now: nothing, and that is the trap
+
+The browser job still passes and Pages is still publishing, because the gate
+found a matching green run to lean on. The moment the code moves enough that
+it stops matching, the gate has a failed emulator run and refuses — and the
+first anyone notices is frozen data on a match day, which is how 11 Oct went.
+
+### The fix is one of two lines, and the choice is yours
+
+- **Pin it.** `firebase-tools` at the last version that runs on the current
+  JDK, in `package.json`. Smallest change; defers the upgrade rather than
+  doing it, and the pin then needs a note saying why.
+- **Raise the runner.** A `setup-java` step on the emulator job at 25. Keeps
+  firebase-tools current; a bigger surface, and nobody has run the emulator
+  suite on 25 here to know it is clean.
+
+I have not touched either: `test.yml` is deploy machinery, and Marc's
+onboarding puts that off limits for me. Worth knowing the local picture too —
+there is still no Java on your Mac (noted 13 Nov), so this suite only ever
+really runs in CI, which is exactly why it went three days unnoticed.
+
+---
+
 ## 11. THE BASKET BUTTON IS WHAT PUSHES THE TROUGH OFF A PHONE (16 Oct)
 
 Your call, because you built the basket and the alternative changes how a
