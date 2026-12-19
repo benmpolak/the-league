@@ -8289,7 +8289,7 @@ let scoutActiveView = { draft: '', transfers: '', data: '' };
 // chance in twenty minutes reads as 3.60 xG90 and tops the sort (Marc, 10 Aug)
 // the picked players live in scoutCompare now — shared with the draft pool,
 // the Trough and the search palette; what stays here is how to SHOW them
-let dataView = { q: '', pos: '', club: '', scope: 'all', owner: null, sort: 'pts', limit: 40, minMin: 0,
+let dataView = { q: '', pos: '', club: '', scope: 'all', owner: null, sort: 'pts', stSort: 'pos', stDir: 1, limit: 40, minMin: 0,
   comparing: false, fwdWeeks: 6, compareCols: null,
   tab: 'players', totwGw: null, predGw: null };  // Data Room section, and the Team of the Week / prediction rounds
 /* The squad filter, shared by the Trough and the Data Room so the two read the
@@ -13132,7 +13132,7 @@ function viewData() {
     // the Committee marking its own homework (Marc, 15 Sept 2026)
     prediction: () => [predictionCard()],
     // every score the league has recorded, and what they imply
-    league: () => [pointsGridCard(standings), rankGridCard(standings), starterGridCard(standings), averagesCard(standings), totwCard(), totwTallyCard(), crystalBallCard(standings)],
+    league: () => [pointsGridCard(standings), rankGridCard(standings), averagesCard(standings), totwCard(), totwTallyCard(), crystalBallCard(standings), starterGridCard(standings)],
     // how squads were built and how they changed — the market and its ledger
     trough: () => [troughActivityCard(), tradeRecordCard(), seasonSquadCard()],
     records: () => [
@@ -13153,6 +13153,14 @@ function viewData() {
   ${body || '<div class="card"><p class="muted" style="font-size:12.5px">Nothing here yet &mdash; this section fills up once the season has something to say.</p></div>'}`;
 }
 function bindData() {
+  /* The starters grid sorts on its four totals (Marc, 19 Dec 2026). Tapping
+     the heading you are already on turns it round; tapping another starts it
+     the way that heading is usually read — position up, the rest down. */
+  document.querySelectorAll('[data-stsort]').forEach(th => th.onclick = () => {
+    const k = th.dataset.stsort;
+    dataView = { ...dataView, stSort: k, stDir: dataView.stSort === k ? -(dataView.stDir || 1) : 1 };
+    render();
+  });
   document.querySelectorAll('[data-dtab]').forEach(b => b.onclick = () => {
     dataView.tab = b.dataset.dtab;
     window.scrollTo({ top: 0 });   // a new section starts at its own top
@@ -13388,23 +13396,46 @@ function starterGridCard(standings) {
     }
     return { st, one, played };
   };
-  const rows = standings.map(r => ({ r, cells: gws.map(i => tally(r.id, i)) }));
+  const rows = standings.map((r, k) => {
+    const cells = gws.map(i => tally(r.id, i));
+    return { r, pos: k + 1, cells,
+      st: cells.reduce((t, c) => t + c.st, 0),
+      one: cells.reduce((t, c) => t + c.one, 0),
+      score: r.pf };
+  });
+  /* Sortable on the four totals (Marc, 19 Dec 2026). Position is the default
+     because that is the order the rest of the Data Room speaks in; the others
+     go biggest-first on the first tap, because that is the question being
+     asked of them — who started most, who wasted most. */
+  const key = ['pos', 'st', 'one', 'score'].includes(dataView.stSort) ? dataView.stSort : 'pos';
+  const dir = dataView.stDir === -1 ? -1 : 1;
+  const natural = key === 'pos' ? 1 : -1;   // position counts up, the rest count down
+  rows.sort((a, b) => (a[key] - b[key]) * natural * dir || a.pos - b.pos);
   const lo = gws.map((_, k) => Math.min(...rows.map(x => x.cells[k].st)));
-  const sum = (x, key) => x.cells.reduce((t, c) => t + c[key], 0);
+  const arrow = k => (key === k ? (natural * dir === 1 ? ' &#9652;' : ' &#9662;') : '');
+  const th = (k, label, title) => `<th class="num act" data-stsort="${k}" style="cursor:pointer" title="${esc(title)}">${label}${arrow(k)}</th>`;
   return `<div class="card" style="margin-bottom:18px">
     <h2>Starters, Week by Week</h2>
-    <p class="muted" style="font-size:11.5px;margin:0 0 10px">How many of the eleven you actually fielded had started their own match, with the auto-subs already counted in &mdash; a man who came off your bench and started for his club counts as a starter. Underneath, in brackets, the ones who finished on exactly <b>1</b> point &mdash; mostly men who came off their club's bench and did nothing with it, but a booked starter or a defender who shipped three lands there too.</p>
+    <p class="muted" style="font-size:11.5px;margin:0 0 10px">How many of the eleven you actually fielded had started their own match, with the auto-subs already counted in &mdash; a man who came off your bench and started for his club counts as a starter. <b>On 1</b> is the other end of the same eleven: men who did get on and returned a single point. A man who never got on at all is not here either way &mdash; the auto-sub takes him out of your eleven before any of this is counted. Tap a heading on the right to sort.</p>
     <div style="overflow-x:auto">
     <table class="pool-table" style="font-size:12px">
-      <thead><tr><th>Team</th>${gws.map(gwHead).join('')}<th class="num act">Starters</th><th class="num act">1&rsquo;s</th></tr></thead>
+      <thead><tr>
+        <th class="num" data-stsort="pos" style="cursor:pointer" title="League position">#${arrow('pos')}</th>
+        <th>Team</th>${gws.map(gwHead).join('')}
+        ${th('st', 'Starters', 'Starters across the season — tap to sort')}
+        ${th('one', 'On 1', 'Men who got on and returned a single point — tap to sort')}
+        ${th('score', 'Score', 'Fantasy points scored this season — tap to sort')}
+      </tr></thead>
       <tbody>${rows.map(x => `<tr>
+        <td class="num muted">${x.pos}</td>
         <td style="white-space:nowrap"><b>${esc(x.r.team || x.r.name)}</b></td>
-        ${x.cells.map((c, k) => `<td class="num ${c.st === lo[k] && c.played ? 'down' : 'muted'}" title="${c.st} of ${c.played} who played started${c.one ? `, ${c.one} on a single point` : ''}">${c.played ? c.st : '&mdash;'}${c.one ? ` <span class="muted" style="font-size:10px">(${c.one})</span>` : ''}</td>`).join('')}
-        <td class="num act" style="font-weight:700">${sum(x, 'st')}</td>
-        <td class="num act muted">${sum(x, 'one')}</td>
+        ${x.cells.map((c, k) => `<td class="num ${c.st === lo[k] && c.played ? 'down' : 'muted'}" title="${c.st} of ${c.played} who played started${c.one ? `, ${c.one} of them on a single point` : ''}">${c.played ? c.st : '&mdash;'}</td>`).join('')}
+        <td class="num act" style="font-weight:700">${x.st}</td>
+        <td class="num act muted">${x.one}</td>
+        <td class="num act">${x.score}</td>
       </tr>`).join('')}</tbody>
     </table></div>
-    <p class="muted" style="font-size:10.5px;margin-top:8px">Eleven starters is a clean week. The number drops when somebody is benched by his club, comes on late, or does not get on at all and the auto-sub brings on another substitute. The lowest count each week is marked.</p>
+    <p class="muted" style="font-size:10.5px;margin-top:8px">Eleven starters is a clean week. The number drops when somebody is benched by his club, comes on late, or does not get on at all and the auto-sub brings on another substitute in his place. The lowest count each week is marked.</p>
   </div>`;
 }
 /* ----- the same grid, read as places rather than points ----- */

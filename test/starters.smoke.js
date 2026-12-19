@@ -99,16 +99,48 @@ const chk = (name, ok, detail = '') => {
     const html = starterGridCard(h2hStandings(false));
     ok('the card renders with a row for every team',
       (html.match(/<tr>/g) || []).length >= state.managers.length, String((html.match(/<tr>/g) || []).length));
-    ok('it names itself and says what the bracket means',
-      /Starters, Week by Week/.test(html) && /finished on exactly/.test(html));
+    /* The single points used to hide in a bracket and Marc read them as zeros
+       ("is that how many 0s you had in total?"). They are a named column now,
+       and the copy has to say what a 0 is instead, because a 0 never reaches
+       this table at all — the auto-sub removes him first. */
+    ok('it names itself and gives the single points a column of their own',
+      /Starters, Week by Week/.test(html) && />On 1</.test(html));
+    ok('and it says what happens to a man who never got on',
+      /never got on at all is not here/.test(html));
     const body = html.slice(html.indexOf('<tbody>'));
     const firstRow = body.slice(0, body.indexOf('</tr>'));
     const nums = [...firstRow.matchAll(/class="num[^"]*"[^>]*>(\d+)/g)].map(m => +m[1]);
-    // the per-week cells, then the two totals at the end
-    const weeks = nums.slice(0, gws.length), totalCell = nums[nums.length - 2];
+    // position, then the per-week cells, then starters / on-1 / score
+    const weeks = nums.slice(1, 1 + gws.length), totalCell = nums[nums.length - 3];
     ok('the Starters total is the weeks added up',
       weeks.reduce((t, v) => t + v, 0) === totalCell,
       `${weeks.join('+')} = ${weeks.reduce((t, v) => t + v, 0)}, card says ${totalCell}`);
+
+    /* 5 — sortable on its four totals (Marc, 19 Dec 2026), and it lives at the
+       bottom of the League tab rather than between the two older grids. */
+    const sortable = [...html.matchAll(/data-stsort="(\w+)"/g)].map(m => m[1]);
+    ok('every total Marc asked to sort on is tappable',
+      ['pos', 'st', 'one', 'score'].every(k => sortable.includes(k)), sortable.join(','));
+    const order = k => {
+      dataView = { ...dataView, stSort: k, stDir: 1 };
+      const h = starterGridCard(h2hStandings(false));
+      const b2 = h.slice(h.indexOf('<tbody>'));
+      return [...b2.matchAll(/<tr>[\s\S]*?<\/tr>/g)].map(r => {
+        const n = [...r[0].matchAll(/class="num[^"]*"[^>]*>(\d+)/g)].map(x => +x[1]);
+        return { pos: n[0], st: n[n.length - 3], one: n[n.length - 2], score: n[n.length - 1] };
+      });
+    };
+    const down = (a, f) => a.every((x, j) => j === 0 || f(a[j - 1]) >= f(x));
+    ok('sorting by starters puts the most-started first', down(order('st'), r => r.st),
+      order('st').map(r => r.st).join(','));
+    ok('sorting by the single points puts the most wasteful first', down(order('one'), r => r.one),
+      order('one').map(r => r.one).join(','));
+    ok('sorting by score puts the highest scorer first', down(order('score'), r => r.score),
+      order('score').map(r => r.score).join(','));
+    ok('and position sorts the other way, first place first',
+      order('pos').every((x, j, a) => j === 0 || a[j - 1].pos <= x.pos),
+      order('pos').map(r => r.pos).join(','));
+    dataView = { ...dataView, stSort: 'pos', stDir: 1 };
 
     return out;
   });
