@@ -1139,7 +1139,14 @@ const photoImg = p => `<img class="headshot" loading="lazy" data-pcard="${p.id}"
 }
 document.addEventListener('error', e => {
   const img = e.target;
-  if (!img || img.tagName !== 'IMG' || !(img.classList.contains('headshot') || img.classList.contains('pcard-photo'))) return;
+  if (!img || img.tagName !== 'IMG') return;
+  // A failed crest or final photo fallback mustn't spell out the club
+  // twice over its own controls. The row already names both in text.
+  if ((img.classList.contains('flag') || img.dataset.fbk === '2') && img.closest('#trResults')) {
+    img.hidden = true;
+    return;
+  }
+  if (!(img.classList.contains('headshot') || img.classList.contains('pcard-photo'))) return;
   // the day the probe above flips to premierleague26, a man not yet shot for
   // it must keep this season's photo, not drop to the legacy library's
   // years-old one (Ben, photo mop-up 29 Nov 2026: 630 of 675 have a 25
@@ -2893,7 +2900,7 @@ function troughWindow() {
 }
 // the waiver clock, spoken plainly with a countdown (Toby via Committee,
 // 9 Aug: the times move with the fixtures, so the app must do the tracking)
-function waiverClockLine() {
+function waiverClockLine(compact = false) {
   const tw = troughWindow();
   const t = Date.now();
   const fmtIn = ms => {
@@ -2919,10 +2926,10 @@ function waiverClockLine() {
     if (k && k.first - 90 * 60000 > t) { shut = k.first - 90 * 60000; break; }
   }
   const events = [];
-  if (run) events.push([run, `waivers process in <b>${fmtIn(run - t)}</b> (${fmtWhen(run)})${skipped ? ` — the Chairman skipped ${fmtWhen(scheduled)}'s run` : ''}`]);
-  if (shut != null) events.push([shut, `Trough shuts in <b>${fmtIn(shut - t)}</b> (${fmtWhen(shut)})`]);
+  if (run) events.push([run, `${compact ? 'waivers' : 'waivers process'} in <b>${fmtIn(run - t)}</b> (${fmtWhen(run)})${skipped ? ` — the Chairman skipped ${fmtWhen(scheduled)}'s run` : ''}`]);
+  if (shut != null) events.push([shut, `${compact ? 'shuts' : 'Trough shuts'} in <b>${fmtIn(shut - t)}</b> (${fmtWhen(shut)})`]);
   events.sort((a, b) => a[0] - b[0]);
-  return events.length ? `Trough open — ${events.map(e => e[1]).join(' &middot; ')}.` : 'Trough open.';
+  return events.length ? `${compact ? 'Open' : 'Trough open'} — ${events.map(e => e[1]).join(' &middot; ')}.` : 'Trough open.';
 }
 /* Live-match fast lane (Ben, 9 Aug: "shame it's not instant"): CI pushes the
  * live gameweek's stats into public/liveStats roughly every minute during
@@ -4980,7 +4987,7 @@ setInterval(() => {
   if (document.hidden) return;
   for (const id of ['wvClock', 'wvClock2']) {
     const el = document.getElementById(id);
-    if (el) el.innerHTML = waiverClockLine();
+    if (el) el.innerHTML = waiverClockLine(el.hasAttribute('data-compact'));
   }
 }, 30e3);
 /* Live wire truth + self-heal (GW1 night). Every 10s during a live match the
@@ -8557,7 +8564,7 @@ function scoutViewHtml(surface, filters = '', filtersOn = 0) {
   const active = scoutActiveView[surface] || '';
   window._scoutToolsOpen = window._scoutToolsOpen || {};
   return `<details class="scout-tools" data-scout-tools="${surface}" ${window._scoutToolsOpen[surface] ? 'open' : ''}>
-    <summary class="btn ghost small">Scouting tools${filtersOn ? ` <span class="tag" title="${filtersOn} filter${filtersOn === 1 ? '' : 's'} in use in here">${filtersOn} on</span>` : ''} <span aria-hidden="true">&#9881;</span></summary>
+    <summary class="btn ghost small"><span>Scouting tools</span>${filtersOn ? ` <span class="tag" title="${filtersOn} filter${filtersOn === 1 ? '' : 's'} in use in here">${filtersOn} on</span>` : ''} <span aria-hidden="true">&#9881;</span></summary>
     <div class="scout-tools-panel">
       ${filters ? `<div class="scout-filters"><span class="scout-title">Filters</span>${filters}</div>` : ''}
       <div class="scout-desk">
@@ -10032,13 +10039,21 @@ function viewTransfers() {
      what a screen reader says. Nobody is "acting as" anyone when they are
      only watching, and on a phone a manager is not told he is acting as
      himself. */
-  const tabShort = { trough: 'Trough', claims: 'Waiver list', window: 'Window', trades: 'Trades', history: 'History', order: 'Order' };
+  const tabShort = { trough: 'Trough', claims: penOpen && tab === 'trough' ? 'Claims' : 'Waiver list', window: 'Window', trades: 'Trades', history: 'History', order: 'Order' };
   const watching = netOn() && (!whoami || whoami === -1);
-  const head = `<div class="team-controls card tr-tabs">
+  const phonePool = tab === 'trough' && matchMedia('(max-width: 700px)').matches;
+  // Ben, 19 Dec 2026: the list still says when it is empty, alongside
+  // the landing week. The spare room belongs to the first two players.
+  const phoneList = phonePool ? `<div class="lrow tr-list-link">
+    <button class="btn ghost small" data-trtab="claims">${nClaims
+      ? `${nClaims} waiver request${nClaims === 1 ? '' : 's'}`
+      : 'No waiver requests<span class="wl-more"> on your list</span>'} &rsaquo;</button></div>` : '';
+  const head = `<div class="team-controls card tr-tabs${phonePool ? ' tr-pool-tabs' : ''}">
     <div class="tr-tablist">${tabs.map(([id, label]) => `<button class="btn small ${tab === id ? '' : 'ghost'}" data-trtab="${id}" data-short="${tabShort[id] || label}">${label}${id === 'trades' && pendingIn ? ` <span class="tag live-tag">${pendingIn}</span>` : ''}${id === 'claims' && nClaims ? ` <span class="tag">${nClaims}</span>` : ''}${id === 'window' && nWindow ? ` <span class="tag">${nWindow}</span>` : ''}</button>`).join('')}</div>
     <div class="tr-lens">${SANDBOX && netOn() && isCommissioner() ? `<label class="tag">acting as&nbsp;<select id="actAsSel" style="font-size:11.5px">${state.managers.map(m => `<option value="${m.id}" ${m.id === mid ? 'selected' : ''}>${esc(managerName(m.id))}${m.id === whoami ? ' (me)' : ''}</option>`).join('')}</select></label>`
       : watching ? '' : `<span class="tag${mid === whoami ? ' tr-self' : ''}">acting as ${esc(managerName(mid))}</span>`}
-    <span class="tag" title="Squads and ownership on these pages are shown as of this gameweek — no deal ever rewrites a week already being played">deals land in <b>&nbsp;GW${GAMEWEEKS[tgwHub].n}</b>${tgwHub !== cur && gwStatus(cur) !== 'final' ? ` &middot; GW${GAMEWEEKS[cur].n} is in play` : ''}</span></div>
+    <span class="tag" title="Squads and ownership on these pages are shown as of this gameweek — no deal ever rewrites a week already being played">deals land in <b>&nbsp;GW${GAMEWEEKS[tgwHub].n}</b>${!phonePool && tgwHub !== cur && gwStatus(cur) !== 'final' ? ` &middot; GW${GAMEWEEKS[cur].n} is in play` : ''}</span></div>
+    ${phoneList}
   </div>
   ${netOn() && whoami && whoami !== -1 && whoami !== mid ? `<p class="tag live-tag" style="display:inline-block;margin-bottom:8px">ACTING AS ${esc(teamName(mid))} — every signing, waiver and trade on this page is theirs, not yours</p>` : ''}`;
   // your own squad, always in view while you deal (Ben, mock night: "i dont
@@ -10089,7 +10104,7 @@ function viewTransfers() {
     // phones: the pitch ate the whole first screen and buried the actual
     // Trough below the fold (Ben, GW1 eve: "the trough for mobile view needs
     // a bit of optimizing") — compact rows, same taps, half the height
-    if (matchMedia('(max-width: 700px)').matches) {
+    if (phonePool) {
       const row = (p, tag = '') => `
         <div class="srow trout-row ${statusClass(p)} ${transfersView.out === p.id ? 'sel' : ''} ${basketOuts.has(p.id) ? 'in-basket' : ''}" data-trout="${p.id}" title="${esc(p.name)} — ${transfersView.out === p.id ? 'tap to keep him' : 'tap to put him up'}">
           ${tag}<span class="pos-badge pos-${p.pos}">${p.pos}</span>${kitImg(p.team, p.pos === 'GK', p)}<span>${esc(p.name)}</span>
@@ -10102,10 +10117,11 @@ function viewTransfers() {
       // put up keeps it open, and once opened it stays open on this device.
       const outNow = transfersView.out && PLAYER_BY_ID[transfersView.out];
       const open = !!outNow || troughPitchOpen();
-      return `<details class="card trough-squad-fold" style="margin-bottom:14px" id="trMyPitch"${open ? ' open' : ''}>
-        <summary style="cursor:pointer"><h2 style="display:inline">&#128101; ${esc(teamName(mid))}</h2> <span class="muted" style="font-weight:400;font-size:12px">${outNow ? `${esc(outNow.name)} making way` : 'tap to choose who makes way'}</span>
-          <span class="quota-bar" style="display:flex;margin:6px 0 2px">${quotaPills(mid)}</span></summary>
+      return `<details class="card trough-squad-fold" id="trMyPitch"${open ? ' open' : ''}>
+        <summary><h2>Squad</h2><span class="quota-bar">${quotaPills(mid)}</span>
+          <span class="muted">${outNow ? `${esc(outNow.name)} making way` : ''}</span></summary>
         <div class="side-squad" style="margin-top:6px">
+          <b>${esc(teamName(mid))}</b> &middot; Tap to choose who makes way
           ${['GK', 'DF', 'MF', 'FW'].map(pos => starters.filter(p => p.pos === pos).map(p => row(p)).join('')).join('')}
           ${benchFor(mid, tgw).map((p, bi) => row(p, `<span class="tag" style="font-size:9px;padding:1px 5px">B${bi + 1}</span>`)).join('')}
         </div>
@@ -10233,7 +10249,11 @@ function viewTransfers() {
     // players go on waivers") — closed window means EVERYONE free is claim-only
     // the chamber outranks manual controls in ENFORCEMENT, so it must outrank
     // them here too — "THROWN OPEN" during a live mock was a lie (sol r2 P2)
-    const status = tw.mock ? `<span class="tag live-tag">TROUGH SHUT — ${esc(tw.why)}</span> <span class="tag">every signing goes through waivers until it reopens</span>`
+    const status = phonePool && !tw.mock && ctl !== 'closed'
+      ? ctl === 'open' ? '<span class="tag">Open now. Fresh drops clear at the next run.</span>'
+        : !tw.open ? `<span class="tag live-tag">Trough shut. Every free agent is on waivers${tw.until ? ` until ${fmtWhen(tw.until)}` : ' until the run'}.</span>`
+        : `<span class="tag" id="wvClock2" data-compact>${waiverClockLine(true)}</span>`
+      : tw.mock ? `<span class="tag live-tag">TROUGH SHUT — ${esc(tw.why)}</span> <span class="tag">every signing goes through waivers until it reopens</span>`
       : ctl === 'closed' ? '<span class="tag">CLOSED by the Chairman</span>'
       : ctl === 'open' ? '<span class="tag">THROWN OPEN — free agents sign instantly; fresh drops still clear at the next run</span>'
       : !tw.open ? `<span class="tag live-tag">TROUGH SHUT — ${esc(tw.why)}</span> <span class="tag">every free agent is on waivers${tw.until ? ` · clears ${fmtWhen(tw.until)}` : ' until the run'}</span>`
@@ -10242,11 +10262,14 @@ function viewTransfers() {
     // giving it a tab is that it does not run on into the weekly list
     if (tab === 'window') return `${head}${wdCard || '<div class="card"><p class="muted">The holding pen is empty. Nothing to bid for.</p></div>'}`;
     // and the Trough gets a signpost in its place, not the desk itself
-    const wdSign = arrivals.length ? `<div class="card" style="margin-bottom:14px">
+    const penLink = phonePool && arrivals.length
+      ? `<button class="btn ghost small tr-pen-link" data-trtab="window" aria-label="Open Window Waiver for ${arrivals.length} arrivals">${arrivals.length} arrival${arrivals.length > 1 ? 's' : ''} &rsaquo;</button>`
+      : '';
+    const wdSign = !arrivals.length || phonePool ? '' : `<div class="card" style="margin-bottom:14px">
       <p style="font-size:12.5px;margin:0;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <span>&#128274; <b>${arrivals.length} new arrival${arrivals.length > 1 ? 's' : ''}</b> locked in the holding pen — settled by the Window Waiver, ${esc(windowWaiverWhen())}. Separate list, separate run; nothing to do with the weekly one.</span>
         <button class="btn small" data-trtab="window" style="margin-left:auto">${nWindow ? `Your window list (${nWindow})` : 'Lodge a window list'}</button>
-      </p></div>` : '';
+      </p></div>`;
     // Ben, 15 Oct 2026, after Marc's first go: "the basket feature needs to
     // be a little more obvious". A labelled button, an explainer while the
     // basket is empty, and a bar pinned to the foot of the screen once it is
@@ -10265,7 +10288,7 @@ function viewTransfers() {
     let hintOff = false;
     try { hintOff = !!localStorage.getItem(`${LS_NS}-basket-tip-off`); } catch { /* private mode: keep the tip */ }
     const basketHint = BASKET_ON && !bLines.length && signableNow && ctl !== 'closed' && !hintOff
-      ? `<div class="basket-hint">&#129530; <span><b>Signing more than one?</b> Tap <b>Sign</b> as usual and choose <b>Basket it</b> at the end. Everyone after that goes in the basket, and you sign the lot in one go.</span><button class="basket-hint-x" id="bkTipOff" title="Got it — put this tip away" aria-label="Got it, put this tip away">&#10005;</button></div>` : '';
+      ? `<div class="basket-hint"><span aria-hidden="true">&#129530;</span><span><b class="tr-tip-intro">Signing more than one?</b> ${phonePool ? '<b>Sign</b> &rarr; <b>Basket it</b>' : 'Tap <b>Sign</b> as usual and choose <b>Basket it</b> at the end. Everyone after that goes in the basket, and you sign the lot in one go.'}</span><button class="basket-hint-x" id="bkTipOff" title="Got it — put this tip away" aria-label="Got it, put this tip away">&#10005;</button></div>` : '';
     const basketBar = !bLines.length ? ''
       : transfersView.basketBusy ? `<div class="basket-bar" role="status"><span>&#129530; Signing your basket&hellip;</span></div>`
       : `<div class="basket-bar" role="region" aria-label="Your basket">
@@ -10294,11 +10317,11 @@ function viewTransfers() {
         </div>
       </div>`;
     })();
-    return `${head}${myPitchCard}${wdSign}<div class="card">
-      <h2>Waivers &amp; The Trough <span class="trough-status">${status}</span></h2>
+    return `${head}${myPitchCard}${wdSign}<div class="card tr-pool">
+      <h2 class="tr-pool-head"><span class="tr-pool-title">Waivers &amp; The Trough </span><span class="trough-status">${status}</span>${penLink}</h2>
       <p class="muted trough-help-long" style="font-size:12px;margin-bottom:10px">Tap your <b>player out</b> on the pitch above then <b>${verbNow}</b> — or just tap <b>${verbNow}</b> on the man you want and pick who makes way. ${signableNow ? 'Instant if free, a waiver request if he&rsquo;s on waivers.' : 'Everyone is on waivers until the run, so it&rsquo;s a waiver request.'}</p>
       ${basketHint}${basketCard}
-      ${(() => {
+      ${phonePool ? '' : (() => {
         // the waiver list lives on its own tab now (Ian, 25 Aug: 30 requests
         // made this page a scroll marathon). Marc wanted it visible at the
         // top — this chip is both: one line, never grows. The never-hide
@@ -10311,11 +10334,13 @@ function viewTransfers() {
         </div>`;
       })()}
       ${ctl === 'closed' ? '<p class="muted" style="font-size:12.5px">The Trough is closed. Complaints to the group chat.</p>' : `
+      <div class="tr-search-bar">
       <select id="trOut" aria-label="Player out (optional)" style="width:100%;max-width:420px;margin-bottom:8px;display:block" title="Marc's dropdown — the pitch above does the same job">
-        <option value="">Player out (optional)</option>
+        <option value="">Player out${phonePool ? '' : ' (optional)'}</option>
         ${squadAt(mid, transferGw()).sort((a, b) => POS_ORDER[a.pos] - POS_ORDER[b.pos] || rating(b) - rating(a)).map(pp => `<option value="${pp.id}" ${transfersView.out === pp.id ? 'selected' : ''}>${pp.pos} — ${esc(pp.name)} (${esc(pp.club)})</option>`).join('')}
       </select>
       <input type="text" id="trSearch" value="${esc(transfersView.q || '')}" aria-label="Search the Trough" placeholder="Search · ${signableNow ? `${signableNow} available` : `${waitingNow} on waivers`}" style="width:100%;max-width:420px;margin-bottom:8px;display:block">
+      </div>
       <div id="trResults" class="pick-log"></div>`}
       ${netOn() && isCommissioner() ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
         <button class="btn small" id="runWaivers" ${state.mock?.phase === 'live' ? 'disabled title="A Chamber match is live — waivers wait for full time"' : ''}>Process waivers now</button>
@@ -10795,7 +10820,15 @@ function bindTransfers() {
   // the player-out dropdown (Marc, UAT night: "we had a drop down… bit of a
   // faff on the pitch") — same state as the pitch taps, either works
   const trOut = $('#trOut');
-  if (trOut) trOut.onchange = () => { transfersView.out = +trOut.value || null; render(); };
+  if (trOut) trOut.onchange = () => {
+    transfersView.out = +trOut.value || null;
+    render();
+    // Opening the squad on the new selection moves the search off screen.
+    const next = $('#trSearch');
+    if ($('#trMyPitch') && next && next.getBoundingClientRect().top > innerHeight * .55) {
+      next.scrollIntoView({ block: 'center' });
+    }
+  };
   document.querySelectorAll('[data-histkind]').forEach(b => b.onclick = () => { transfersView.histKind = b.dataset.histkind; transfersView.histPage = 0; render(); });
   document.querySelectorAll('[data-histpage]').forEach(b => b.onclick = () => { transfersView.histPage = Math.max(0, +b.dataset.histpage); render(); });
   document.querySelectorAll('[data-histfull]').forEach(b => b.onclick = () => { transfersView.histFull = !!b.dataset.histfull; render(); });
@@ -10947,7 +10980,7 @@ function bindTransfers() {
       document.querySelectorAll('[data-trout]').forEach(c => c.classList.toggle('sel', +c.dataset.trout === transfersView.out));
       // the phone fold's heading names the man going (Fable check, 29 Nov)
       const foldNote = document.querySelector('#trMyPitch > summary > .muted');
-      if (foldNote) foldNote.textContent = transfersView.out && PLAYER_BY_ID[transfersView.out] ? `${PLAYER_BY_ID[transfersView.out].name} making way` : 'tap to choose who makes way';
+      if (foldNote) foldNote.textContent = transfersView.out && PLAYER_BY_ID[transfersView.out] ? `${PLAYER_BY_ID[transfersView.out].name} making way` : '';
       // and Marc's dropdown follows the pitch. It used to sit there still
       // naming the last man you picked in it while a DIFFERENT player went out
       // — the sign button reads transfersView.out, not the select (Toby,
@@ -11053,7 +11086,7 @@ function bindTransfers() {
       const bannerSaysWaivers = !!twNow.mock || (waiverControl() === 'auto' && !twNow.open);
       const waivNote = allWaiv && !bannerSaysWaivers ? `Everyone here is on waivers${clearsTxt ? `, ${esc(clearsTxt)}` : ''}. ` : '';
       const hint = outP ? `<div class="muted" style="font-size:11.5px;padding:2px 0 6px">${waivNote}Making room for ${esc(outP.name)} (${outP.pos}) to leave:</div>`
-        : `<div class="muted" style="font-size:11.5px;padding:2px 0 6px">${waivNote}Tap ${allWaiv ? 'Claim' : 'Sign'} on the man you want and the Committee will ask who makes way${allWaiv ? '' : ': instant if he&rsquo;s free, a claim if he&rsquo;s on waivers'}. Tap a column to sort.</div>`;
+        : `<div class="muted" style="font-size:11.5px">${waivNote}<span class="tr-pool-help">Tap ${allWaiv ? 'Claim' : 'Sign'} on the man you want and the Committee will ask who makes way${allWaiv ? '' : ': instant if he&rsquo;s free, a claim if he&rsquo;s on waivers'}. Tap a column to sort.</span></div>`;
       const table = `
       <div style="overflow-x:auto">
       <table class="pool-table">
@@ -11104,25 +11137,27 @@ function bindTransfers() {
       const foldFilters = matchMedia('(max-width: 700px)').matches;
       const winHtml = statWindowHtml(transfersView.win || null);
       const clubOwnerHtml = `
-        <select id="trClub" style="padding:6px 8px;font-size:12px">
+        <select id="trClub" aria-label="Filter by Premier League club" style="padding:6px 8px;font-size:12px">
           <option value="">All clubs</option>
           ${TEAMS.map(t => `<option value="${esc(t.name)}" ${transfersView.club === t.name ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
         </select>
         ${ownerFilterHtml('id="trOwner" style="padding:6px 8px;font-size:12px"', transfersView.owner)}`;
       const foldedOn = winHtml && transfersView.win ? 1 : 0;
+      const activeScope = transfersView.owner == null ? transfersView.scope : null;
+      const watchLabel = count => `<span aria-hidden="true">&#128065;</span> <span${count ? ' class="watch-counted"' : ''}>Watchlist</span>${count ? ` (${count})` : ''}`;
       results.innerHTML = hint + (foldFilters
-        ? scoutViewHtml('transfers', winHtml, foldedOn) + `<div class="scout-filter-selects tr-phone-selects">${clubOwnerHtml}</div>`
+        ? `<div class="scout-filter-selects tr-phone-selects">${clubOwnerHtml}${scoutViewHtml('transfers', winHtml, foldedOn)}</div>`
         : scoutViewHtml('transfers') + winHtml) + `
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 8px;align-items:center">
+      <div class="tr-quick-filters">
         <button class="btn small ${trPosOn().length ? 'ghost' : ''}" data-trpos="" title="Show every position">All</button>
         ${['GK', 'DF', 'MF', 'FW'].map(pp => `<button class="btn small ${trPosOn().includes(pp) ? '' : 'ghost'}" data-trpos="${pp}" aria-pressed="${trPosOn().includes(pp)}" title="${trPosOn().includes(pp) ? `Stop showing ${pp}` : `Also show ${pp}`}">${pp}</button>`).join('')}
         ${foldFilters ? '' : clubOwnerHtml}
-        <span style="width:8px"></span>
-        <button class="btn small ${transfersView.scope === 'avail' ? '' : 'ghost'}" data-trscope="avail" title="Everyone you could get: free to sign now, plus the waiver queue">Available</button>
-        <button class="btn small ${transfersView.scope === 'free' ? '' : 'ghost'}" data-trscope="free">Free agents</button>
-        <button class="btn small ${transfersView.scope === 'waivers' ? '' : 'ghost'}" data-trscope="waivers" title="Everyone currently claim-only, and when they clear">On waivers</button>
-        <button class="btn small ${transfersView.scope === 'all' ? '' : 'ghost'}" data-trscope="all" title="Owned players too, and men who have left the league">Everyone</button>
-        <button class="btn small ${transfersView.scope === 'watch' ? '' : 'ghost'}" data-trscope="watch" title="Your private targets, split into unowned and owned players">&#128065; Watchlist${watched.length ? ` (${watched.length})` : ''}</button>
+        ${foldFilters ? '' : '<span style="width:8px"></span>'}
+        <button class="btn small ${activeScope === 'avail' ? '' : 'ghost'}" data-trscope="avail" title="Everyone you could get: free to sign now, plus the waiver queue">Available</button>
+        <button class="btn small ${activeScope === 'free' ? '' : 'ghost'}" data-trscope="free" aria-label="Free agents">Free${foldFilters ? '' : ' agents'}</button>
+        <button class="btn small ${activeScope === 'waivers' ? '' : 'ghost'}" data-trscope="waivers" title="Everyone currently claim-only, and when they clear">${foldFilters ? 'Waivers' : 'On waivers'}</button>
+        <button class="btn small ${activeScope === 'all' ? '' : 'ghost'}" data-trscope="all" title="Owned players too, and men who have left the league">Everyone</button>
+        <button class="btn small ${activeScope === 'watch' ? '' : 'ghost'}" data-trscope="watch" title="Your private targets, split into unowned and owned players">${watchLabel(watched.length)}</button>
       </div>
       ${transfersView.scope === 'watch' ? `<div role="group" aria-label="Watchlist ownership" style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px">
         <button class="btn small ${showOwnedWatch ? 'ghost' : ''}" data-watchscope="unowned" aria-pressed="${!showOwnedWatch}">Unowned (${unownedWatch.length})</button>
@@ -11156,9 +11191,9 @@ function bindTransfers() {
       }
       results.querySelectorAll('[data-trscope]').forEach(b => b.onclick = () => {
         transfersView.scope = b.dataset.trscope;
-        // Watchlist is its own lens: a previously selected squad must not
-        // override it and put all the owned players straight back (Lee).
-        if (transfersView.scope === 'watch') transfersView.owner = null;
+        // A squad and the ownership chips answer the same question. The
+        // last tap must win in both directions, not only for Watchlist.
+        transfersView.owner = null;
         transfersView.limit = 20; renderTrResults();
       });
       results.querySelectorAll('[data-watchscope]').forEach(b => b.onclick = () => {
@@ -11173,13 +11208,18 @@ function bindTransfers() {
         // in the watchlist lens the row has just left the list, so redraw;
         // elsewhere only the button changed
         if (transfersView.scope === 'watch') { renderTrResults(); return; }
-        results.querySelectorAll(`[data-watch="${pid}"]`).forEach(x => x.outerHTML = watchBtnHtml(mid, pid));
+        // Keep the live button, its handler and its focus. Replacing it
+        // left a second tap on the eye dead until the next full redraw.
+        b.classList.toggle('watch-on', on);
+        b.setAttribute('aria-pressed', String(on));
+        b.setAttribute('aria-label', (on ? 'Stop watching ' : 'Watch ') + (PLAYER_BY_ID[pid]?.name || 'this player'));
+        b.title = on ? 'On your watchlist — tap to drop him' : 'Watch him: he joins your private Trough watchlist';
         // the tally on the scope chip is part of the same thought — leaving it
         // stale until the next full render reads as the tap not registering
         const chip = results.querySelector('[data-trscope="watch"]');
         if (chip) {
           const count = watchIds(mid).filter(id => PLAYER_BY_ID[id] && owned.has(id) === showOwnedWatch).length;
-          chip.innerHTML = `&#128065; Watchlist${count ? ` (${count})` : ''}`;
+          chip.innerHTML = watchLabel(count);
         }
       });
       results.querySelectorAll('[data-trtrade]').forEach(b => b.onclick = () => {
