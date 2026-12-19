@@ -266,10 +266,10 @@ function pairingsFor(i) {
 }
 
 /* ---------------- state ---------------- */
+const SYNC_OFF = new URLSearchParams(location.search).has('nosync');
 let state = load() || freshState();
 
 /* ---------------- multiplayer (Firebase sync) ---------------- */
-const SYNC_OFF = new URLSearchParams(location.search).has('nosync');
 const WHO_KEY = `${LS_NS}-whoami`;
 const SPECT_KEY = `${LS_NS}-spectate`;
 /* "Since you were last here". The complaint relayed on 27 Nov ("hard to keep
@@ -379,7 +379,7 @@ const isCommissioner = () => netOn() ? membership?.role === 'commissioner' : who
 // replace-style editors are serialised so rapid phone taps land in order and
 // the last complete list/XI cannot be overtaken by an earlier request.
 const _actPending = new Set();
-const _serialActions = new Set(['claimSet', 'lineupSave', 'benchOrder', 'autolistSet', 'watchlistSet']);
+const _serialActions = new Set(['claimSet', 'windowClaimSet', 'lineupSave', 'benchOrder', 'autolistSet', 'watchlistSet']);
 const _actTails = new Map();
 // A fault on the league's side used to reach the screen as the bare word
 // "internal" (Wilko, 21 Oct 2026, dropping Dalot; panel review 29 Nov). The
@@ -408,14 +408,17 @@ function serverAct(action, data = {}) {
   // with no network must never be told "Claim lodged" (Lee, 8 Sept 2026:
   // thirteen claims and a reorder, not one request left the machine).
   if (navigator.onLine === false) return refuse('You’re offline — nothing will save until you reconnect.');
+  // Window list errors belong to the latest edit in that session only.
   const dispatch = () => window.WCSync.call(action, data)
-    .catch(e => { toast(serverErrorText(e)); throw e; });
+    .catch(e => { if (action !== 'windowClaimSet') toast(serverErrorText(e)); throw e; });
   if (_serialActions.has(action)) {
     const previous = _actTails.get(action) || Promise.resolve();
     // A second phone edit may be waiting behind a slow first one. Never
     // dispatch that queued write under a different manager's credentials.
-    const uid = authUser?.uid, actor = whoami;
+    const uid = authUser?.uid, actor = whoami, session = windowClaimSession;
     const current = previous.catch(() => {}).then(() => {
+      if (action === 'windowClaimSet' && (session !== windowClaimSession || !netOn())) throw new Error('Session changed.');
+      if (action === 'windowClaimSet' && navigator.onLine === false) throw new Error('You’re offline. Reconnect and try again.');
       if (uid !== authUser?.uid || actor !== whoami) return refuse('Account changed. Check your team and try again.');
       return dispatch();
     });
@@ -522,6 +525,7 @@ function applySharedSnapshot(data) {
   if (!data) {
     pendingLineups.clear();
     confirmedLineups.clear();
+    clearWindowSession();
     cloudHasData = false;
     // cloud league is empty. Only the commissioner's device may repopulate it;
     // everyone else treats empty cloud as the truth (so a deliberate reset sticks).
@@ -659,6 +663,17 @@ window.onSyncReadError = () => { if (document.getElementById('whoOverlay')) rend
 let _pendingPrivate;
 let privateClaimsOwner = null, claimsEchoAt = 0, claimsAwaitingAt = 0;
 const pendingClaims = new Map();
+const pendingWindowClaims = new Map(), windowWrites = new Set();
+let windowClaimSession = 0, windowEcho = null;
+const claimOrderKey = list => JSON.stringify(toArr(list).map(c => [c.in, c.out]));
+function clearWindowSession() {
+  windowClaimSession++;
+  pendingWindowClaims.clear();
+  windowWrites.clear();
+  windowEcho = null;
+  if (netOn()) state.windowClaims = {};
+  if (demoBackup) demoBackup.windowClaims = {};
+}
 function applyPrivateNode(node) {
   const mid = membership?.managerId;
   if (mid == null) return;
@@ -679,7 +694,17 @@ function applyPrivateNode(node) {
   }
   // the window list rides the same private node, and is read back the same way:
   // wholesale, so nobody else's blind list can linger on this device
-  state.windowClaims = { [mid]: toArr(node?.windowClaims) };
+  // Window writes return {ok:true} without a timestamp. Between a receipt
+  // and its private echo, ignore only superseded orders we already know.
+  // A different order from another device is still authoritative.
+  const list = toArr(node?.windowClaims), key = claimOrderKey(list);
+  for (const write of windowWrites) {
+    if (write.mid === mid && write.key === key) write.echoed = true;
+  }
+  if (!windowEcho?.older.has(key) || windowEcho.key === key || !Engine.windowInfo(state).open) {
+    windowEcho = null;
+    state.windowClaims = { [mid]: list };
+  }
   save(); render();
 }
 window.onPrivateSnapshot = node => {
@@ -689,6 +714,7 @@ window.onPrivateSnapshot = node => {
 };
 window.onMembershipSnapshot = m => {
   const previous = whoami;
+  if (membership && membership.managerId !== m?.managerId) clearWindowSession();
   membership = m || null;
   membershipResolved = true;
   syncIdentity();
@@ -717,6 +743,7 @@ window.onAuthChanged = u => {
   privateClaimsOwner = null;
   claimsEchoAt = claimsAwaitingAt = 0;
   pendingClaims.clear();
+  clearWindowSession();
   if (netOn()) state.claims = {};
   syncIdentity();
   render();
@@ -1019,7 +1046,7 @@ function load() {
     if (s && !s.shirtNums) s.shirtNums = {};
     if (s && s.draftPool === undefined) s.draftPool = null;
     if (s && s.windowDraft === undefined) s.windowDraft = null;
-    if (s && s.windowClaims === undefined) s.windowClaims = {};
+    if (s && (!SYNC_OFF || s.windowClaims === undefined)) s.windowClaims = {};
     if (s && !s.tradeBlock) s.tradeBlock = {};
     if (s && !s.heckles) s.heckles = {};
     if (s && !s.pressers) s.pressers = {};
@@ -3057,7 +3084,8 @@ function windowSlots() {
 }
 const windowPickNos = mid => windowSlots().map((m, i) => (m === mid ? i + 1 : 0)).filter(Boolean);
 const windowWaiverDone = () => { const w = Engine.windowInfo(state); return !w.open || (!!w.at && Date.now() >= w.at); };
-const myWindowClaims = mid => toArr(state.windowClaims?.[mid]);
+const myWindowClaims = mid => (netOn() && pendingWindowClaims.get(mid)?.list) || toArr(state.windowClaims?.[mid]);
+const windowListLoading = mid => netOn() && mid === whoami && privateClaimsOwner !== mid;
 /* Why a lodged window line can no longer land — the SAME four questions the
    desk asks in windowClaimSet, in the same order, so this can never call a
    line dead that the server would take (or alive that it would refuse).
@@ -3084,7 +3112,7 @@ function deadWindowClaim(c, mid) {
     return `${out ? out.name : 'the man you were dropping'} is no longer in your squad — pick someone else to make way`;
   }
   if (!squadShapeOk([...squad.filter(x => x.id !== c.out), p])) {
-    return `${p.name} for ${out ? out.name : 'that drop'} would leave an illegal squad`;
+    return `${p.name} for ${out ? out.name : 'that drop'} would leave an illegal squad — ${shapeWhy([...squad.filter(x => x.id !== c.out), p])}`;
   }
   return '';
 }
@@ -3105,11 +3133,74 @@ function deadClaim(c, mid) {
     return `${out ? out.name : 'the man you were dropping'} is no longer in your squad — pick someone else to make way`;
   }
   if (!squadShapeOk([...squad.filter(x => x.id !== c.out), p])) {
-    return `${p.name} for ${out ? out.name : 'that drop'} would leave an illegal squad`;
+    return `${p.name} for ${out ? out.name : 'that drop'} would leave an illegal squad — ${shapeWhy([...squad.filter(x => x.id !== c.out), p])}`;
   }
   return '';
 }
-function setWindowClaims(mid, arr) {
+// A title alone is invisible on a phone. If the target is still eligible,
+// offer a legal replacement for the drop without losing priority.
+function claimRepair(mid, list, k, isWindow) {
+  const claim = list[k];
+  const check = isWindow ? deadWindowClaim : deadClaim;
+  const why = check(claim, mid);
+  if (!why) return '';
+  const choices = squadAt(mid, transferGw()).filter(p =>
+    !list.some(c => c.in === claim.in && c.out === p.id) && !check({ in: claim.in, out: p.id }, mid));
+  return `<div class="claim-reason">
+    <span>${esc(why)}.</span>
+    ${choices.length ? `<div class="claim-repair">
+      <select aria-label="Change drop for claim ${k + 1}">
+        <option value="">Change drop…</option>
+        ${choices.map(p => `<option value="${p.id}">${p.pos} · ${esc(p.name)} (${esc(p.club)})</option>`).join('')}
+      </select>
+      <button type="button" class="btn small" data-fix-drop="${k}" disabled>Save</button>
+    </div>` : ''}
+  </div>`;
+}
+function bindClaimRepairs(mid) {
+  const isWindow = transfersView.tab === 'window';
+  const check = isWindow ? deadWindowClaim : deadClaim;
+  document.querySelectorAll('[data-fix-drop]').forEach(btn => {
+    const select = btn.previousElementSibling;
+    select.onchange = () => { btn.disabled = !select.value; };
+    btn.onclick = async () => {
+      if (!btn.isConnected || !select.value || !actGuard(mid, 'waiver claims')) return;
+      const list = [...(isWindow ? myWindowClaims(mid) : myClaims(mid))];
+      const k = +btn.dataset.fixDrop, row = list[k];
+      if (!row || !check(row, mid)) { render(); return; }
+      const out = +select.value;
+      if (list.some(c => c.in === row.in && c.out === out)) { toast('That line is already on your list.'); return; }
+      list[k] = { in: row.in, out };
+      const why = check(list[k], mid);
+      if (why) { render(); toast(why); return; }
+      // Both desks refuse the whole list if one line is invalid. The normal
+      // clean-up still applies, but don't surprise someone fixing several.
+      const other = list.filter(c => check(c, mid)).length;
+      if (other) {
+        const yes = await confirmSheet({
+          title: 'Change this drop?',
+          body: `<p>Saving removes ${other} other invalid request${other === 1 ? '' : 's'} from this list. The remaining requests keep their order.</p>`,
+          yes: 'Save changes',
+        });
+        if (!yes) return;
+        if (!btn.isConnected || select.value !== String(out) || check(list[k], mid)) {
+          toast('Your list changed. Check it and try again.'); return;
+        }
+      }
+      if (isWindow) {
+        if (windowWaiverDone()) { toast('The window list has closed.'); return; }
+        setWindowClaims(mid, list);
+      } else {
+        // Use the same single checked write as a reorder, including any
+        // carried requests. Its saved ticks only appear on confirmation.
+        setClaims(mid, list);
+      }
+    };
+  });
+}
+async function setWindowClaims(mid, arr) {
+  if (!actGuard(mid, 'window list')) return;
+  if (windowListLoading(mid)) { toast('Wait for the league to load your window list.'); return; }
   // codes ride along so a lodged list survives a feed id shift (Desk §3b)
   arr = toArr(arr).map(c => ({ ...c, inCode: PLAYER_BY_ID[c.in]?.code ?? null, outCode: PLAYER_BY_ID[c.out]?.code ?? null }));
   /* One dead line must not hold the whole list hostage (Toby, 2 Sept 2026,
@@ -3124,24 +3215,52 @@ function setWindowClaims(mid, arr) {
      lock the list — and SAY SO, by name and by reason. Quietly editing a man's
      list would be the worse fault of the two. */
   const dead = arr.map(c => ({ c, why: deadWindowClaim(c, mid) })).filter(x => x.why);
-  if (dead.length) {
-    arr = arr.filter(c => !dead.some(d => d.c === c));
-    toast(dead.length === 1
-      ? `Dropped a line that can no longer land — ${dead[0].why}.`
-      : `Dropped ${dead.length} lines that can no longer land — ${dead[0].why}, and ${dead.length - 1} more.`);
+  if (dead.length) arr = arr.filter(c => !dead.some(d => d.c === c));
+  const dropped = dead.length ? ` Removed ${dead.length} invalid request${dead.length === 1 ? '' : 's'} — ${dead[0].why}.` : '';
+  const receipt = () => toast((arr.length ? `Window list saved. ${arr.length} lodged.` : 'Window list withdrawn.') + dropped, dropped ? 6000 : 3000);
+  if (!netOn()) {
+    (state.windowClaims ||= {})[mid] = arr;
+    save(); render(); receipt();
+    return;
   }
-  const before = myWindowClaims(mid);
-  (state.windowClaims = state.windowClaims || {})[mid] = arr;
-  save(); render();
-  // The desk checks every line — in the pen, unowned, yours to drop, and the
-  // squad still legal after the swap — and refuses the WHOLE list if one is
-  // doomed. serverAct already reads the reason out; what was missing was the
-  // roll-back, so a refused list sat on screen looking lodged and then did
-  // nothing on Thursday morning. Put the old list back instead.
-  if (netOn()) {
-    serverAct('windowClaimSet', { claims: arr, ...(mid !== whoami && { asManager: mid }) })
-      .catch(() => { (state.windowClaims = state.windowClaims || {})[mid] = before; save(); render(); });
+  // Ben, 19 Dec: the window must never announce a save that didn't land.
+  // Preview the whole list in memory. Each accepted edit becomes the rollback
+  // point if the next reorder, addition or withdrawal fails.
+  const edit = { mid, list: arr, key: claimOrderKey(arr) }, session = windowClaimSession;
+  windowWrites.add(edit);
+  pendingWindowClaims.set(mid, edit);
+  render();
+  toast('Saving your window list…');
+  let failure = '';
+  try {
+    const result = await serverAct('windowClaimSet', { claims: arr, ...(mid !== whoami && { asManager: mid }) });
+    if (result?.ok !== true) failure = 'The league did not confirm the save. Refresh and check your window list.';
+  } catch (err) {
+    failure = serverErrorText(err);
   }
+  windowWrites.delete(edit);
+  if (session !== windowClaimSession) return;
+  const latest = pendingWindowClaims.get(mid) === edit;
+  if (latest) pendingWindowClaims.delete(mid);
+  if (!netOn()) return;
+  const prior = claimOrderKey(state.windowClaims?.[mid]);
+  // The socket may have seen our edit AND a newer edit from a second
+  // device before the first HTTPS response returned. Keep the newer order.
+  const superseded = edit.echoed && prior !== edit.key;
+  if (!failure && !superseded) {
+    if (mid === whoami && prior !== edit.key) {
+      const older = windowEcho?.older || new Set();
+      older.add(prior);
+      windowEcho = { key: edit.key, older };
+    }
+    (state.windowClaims ||= {})[mid] = arr;
+    save();
+  }
+  if (!latest) return;
+  render();
+  if (failure) toast(`Window change unconfirmed. ${failure}`, 6000);
+  else if (superseded) toast('Your window list changed again. Check the latest order.', 6000);
+  else receipt();
 }
 // Run it. Normally the Thursday run does this on the server, which is the only
 // place that can see everybody's blind list; the Chairman keeps a manual
@@ -10047,6 +10166,10 @@ function viewTransfers() {
          go to work, find out when it runs. */
       const picks = windowPickNos(mid);
       const wlist = myWindowClaims(mid);
+      const loading = windowListLoading(mid), saving = netOn() && pendingWindowClaims.has(mid);
+      const status = loading ? 'Loading your window list…'
+        : saving ? (wlist.length ? 'Saving your window list…' : 'Withdrawing your last request…')
+        : wlist.length ? `${wlist.length} lodged &middot; highest first` : 'nothing lodged — you will sign nobody';
       const mySquad = squadAt(mid, transferGw()).sort((a, b) => POS_ORDER[a.pos] - POS_ORDER[b.pos] || rating(b) - rating(a));
       const shut = windowWaiverDone();
       // a line that cannot land says so on the row, exactly as the weekly list
@@ -10064,6 +10187,7 @@ function viewTransfers() {
             <button class="btn ghost small icon-btn" data-wcdn="${k}" title="Lower priority" ${k === wlist.length - 1 ? 'disabled' : ''} aria-label="Lower priority">&#9660;</button>
             <button class="btn ghost small icon-btn" data-wcdel="${k}" title="Withdraw" aria-label="Withdraw">&#10005;</button>
           </span>`}
+          ${shut ? '' : claimRepair(mid, wlist, k, true)}
         </div>`).join('');
       wdCard = `<div class="card" style="margin-bottom:14px">
         <h2>${window.january ? 'January Window Waiver' : 'The Window Waiver'} <span class="tag">${arrivals.length ? `&#128274; ${arrivals.length} new arrival${arrivals.length > 1 ? 's' : ''} locked` : 'Awaiting arrivals'}</span></h2>
@@ -10073,8 +10197,8 @@ function viewTransfers() {
         <p style="font-size:12.5px"><b>${esc(windowWaiverWhen())}.</b> ${shut ? '<span class="muted">The desk is shut for this run.</span>' : `Your ${window.january ? 'provisional ' : ''}picks are <b class="gold">#${picks.join('</b> and <b class="gold">#')}</b> of ${windowSlots().length}. Window signings cost no weekly waiver take. The Tuesday and Friday runs are unmoved.`}</p>
         ${window.january && !shut && (!netOn() || isCommissioner()) ? `<div class="lrow" style="gap:8px;flex-wrap:wrap"><label>February run (your local time) <input type="datetime-local" id="wwDate" aria-label="February window waiver date"></label><button class="btn small" id="wwSchedule">Set run date</button></div>` : ''}
         <div class="order-strip" style="margin:8px 0">${windowOrder().map(id => `<span class="order-chip ${id === mid ? 'now' : ''}">${esc(managerName(id))}</span>`).join('<span class="muted" style="align-self:center">&rsaquo;</span>')}<span class="tag" style="margin-left:10px">then back up</span></div>
-        ${shut ? '' : `<h3 style="margin-top:10px">Your list <span class="muted" style="font-weight:400;font-size:12px">${wlist.length ? `${wlist.length} lodged &middot; highest first` : 'nothing lodged — you will sign nobody'}</span></h3>
-        <div class="pick-log" style="max-height:240px">${wrows || '<span class="muted" style="font-size:12px">Empty. A blank list is a pass: you keep your fourteen and sign nobody.</span>'}</div>
+        ${shut ? '' : `<h3 style="margin-top:10px">Your list <span class="muted window-status" role="status" style="font-weight:400;font-size:12px">${status}</span></h3>
+        <div class="pick-log" style="max-height:240px">${wrows || (loading || saving ? '' : '<span class="muted" style="font-size:12px">Empty. A blank list is a pass: you keep your fourteen and sign nobody.</span>')}</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px">
           <select id="wcIn" aria-label="Player in" style="flex:1 1 180px;min-width:0">
             <option value="">Sign…</option>
@@ -10084,7 +10208,7 @@ function viewTransfers() {
             <option value="">…and drop</option>
             ${mySquad.map(p => `<option value="${p.id}">${p.pos} — ${esc(p.name)} (${esc(p.club)})</option>`).join('')}
           </select>
-          <button class="btn small" id="wcAdd">Add to list</button>
+          <button class="btn small" id="wcAdd" ${loading ? 'disabled' : ''}>Add to list</button>
         </div>
         <p class="muted" style="font-size:11px;margin-top:6px">Nobody sees your list, including the Chairman. You may lodge more than two — the extras are your cover for when somebody above you takes the man you wanted.</p>`}
         <p style="font-size:12px;margin-top:10px"><b>In the holding pen:</b> <span class="muted" style="font-weight:400">all ${arrivals.length} of them</span></p>
@@ -10232,6 +10356,7 @@ function viewTransfers() {
           <button class="btn ghost small icon-btn" data-claimdn="${k}" title="Lower priority" ${k === claims.length - 1 ? 'disabled' : ''} aria-label="Lower priority">&#9660;</button>
           <button class="btn ghost small icon-btn" data-claimdel="${k}" title="Withdraw" aria-label="Withdraw">&#10005;</button>
         </span>
+        ${claimRepair(mid, claims, k, false)}
       </div>`).join('');
     // the window's completed business, so a multi-move session is visible as
     // you go ("what if you want to do multiple transfers at once… you should
@@ -10557,6 +10682,7 @@ function bindTransfers() {
   };
   const wwr = $('#wwRun');
   if (wwr) wwr.onclick = () => { if (confirm('Run the window waiver now? Every lodged list is resolved and the leftovers go to the Trough.')) runWindowWaiver(); };
+  bindClaimRepairs(mid);
   // --- the Window Waiver list (Marc, 30 Aug 2026) ---
   const wcAdd = $('#wcAdd');
   if (wcAdd) wcAdd.onclick = () => {
@@ -10577,7 +10703,6 @@ function bindTransfers() {
     if (arr.some(c => c.in === inId && c.out === outId)) { toast('That line is already on your list'); return; }
     arr.push({ in: inId, out: outId });
     setWindowClaims(mid, arr);
-    toast(`Lodged: ${inP.name} in, ${outP.name} out — #${arr.length} on your list`);
   };
   document.querySelectorAll('[data-wcdel]').forEach(b => b.onclick = () => {
     const arr = [...myWindowClaims(mid)]; arr.splice(+b.dataset.wcdel, 1); setWindowClaims(mid, arr);

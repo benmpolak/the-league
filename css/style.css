@@ -1971,7 +1971,18 @@ details[open] > .n6-summary::after { content: ' ▴'; }
    Struck through and dimmed, but NOT removed: it is still his claim to withdraw
    or reorder, and silently deleting somebody's list is worse than showing it
    dead. */
-.claim-row.claim-dead { opacity: .62; }
+.claim-row.claim-dead .claim-deal { opacity: .75; }
+.claim-priority .claim-reason {
+  grid-column: 1 / -1; font-size: 12px; color: #f3bf60;
+  line-height: 1.4; overflow-wrap: anywhere; min-width: 0;
+}
+.claim-repair { display: flex; gap: 8px; max-width: 370px; margin-top: 7px; }
+.claim-repair select { min-width: 0; width: 0; flex: 1; }
+.claim-repair .btn:disabled { opacity: .55; }
+@media (max-width: 700px) {
+  .claim-repair select { font-size: 16px; }
+  .claim-repair select, .claim-repair .btn { min-height: 40px; }
+}
 .claim-row.claim-dead b { text-decoration: line-through; text-decoration-color: #e0a83c; }
 .claim-dead-tag { background: #e0a83c22; color: #e0a83c; border-color: #e0a83c55; font-size: 9px; }
 
