@@ -8,7 +8,14 @@ Raised from Toby's sandbox testing session, 12 Aug 2026. Branch:
 
 ---
 
-## 12. THE EMULATOR JOB IS DOWN: firebase-tools NOW WANTS JAVA 25 (19 Dec)
+## 12. ~~THE EMULATOR JOB IS DOWN: firebase-tools NOW WANTS JAVA 25~~ — FIXED 19 Dec
+
+**Fixed in PR #14**, merged 19 Dec 11:45 UK, three minutes after this was
+written up. It took the second option below: `test.yml` now runs the emulator
+job on Java 25. Both jobs passed on main at `fc1f641a`. `firebase-tools` is
+still unpinned, so a later release could raise the requirement again.
+
+The original note, for the record:
 
 Yours because it is CI, and because the fix is a version decision rather than
 a line of app code.
