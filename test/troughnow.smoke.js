@@ -190,7 +190,7 @@ const tick = (ms = 250) => new Promise(r => setTimeout(r, ms));
   const gone = await phone.evaluate(() => ({ card: !!document.querySelector('#pcardOverlay'), view: state.view, hash: location.hash, list: !!document.querySelector('#trResults table'), ov: history.state?.ov ?? null }));
   chk('phone: Back shuts a stepped card in ONE press, and stays on Transfers', !gone.card && gone.view === 'transfers' && gone.hash === '#transfers' && gone.list && gone.ov === null, JSON.stringify(gone));
 
-  // saved columns still win; before the season has numbers, Rate is back; other desks untouched
+  // saved columns still win; before the season has numbers, Rate is back; only Player Explorer follows the Trough
   const others = await phone.evaluate(() => {
     const cols = () => [...document.querySelectorAll('#trResults thead [data-stat]')].filter(th => getComputedStyle(th).display !== 'none').map(th => th.dataset.stat);
     const out = {};
@@ -202,13 +202,13 @@ const tick = (ms = 250) => new Promise(r => setTimeout(r, ms));
     const kept = state.matchStats; state.matchStats = {}; render();
     out.preSeason = cols();
     state.matchStats = kept; render();
-    state.view = 'data'; out.dataRoom = MOBILE_COL_KEYS(true);
+    state.view = 'data'; out.dataRoom = MOBILE_COL_KEYS(true); out.earlyData = MOBILE_COL_KEYS(false);
     state.view = 'draft'; out.draft = MOBILE_COL_KEYS(true);
     state.view = 'transfers'; render();
     return out;
   });
   chk('phone: saved columns still win, untouched, and clearing them returns the points default', others.saved.join() === 'rate,min' && !others.savedProj && others.savedSort === 'pts' && others.backToDefault.join() === 'pts', JSON.stringify(others));
-  chk('phone: before the season has numbers the column is Rate, and the Data Room and Draft Console keep it', others.preSeason.join() === 'rate' && others.dataRoom.join() === 'rate' && others.draft.join() === 'rate', JSON.stringify(others));
+  chk('phone: pre-season and Draft keep Rate, Player Explorer uses points once play starts', others.preSeason.join() === 'rate' && others.dataRoom.join() === 'pts' && others.earlyData.join() === 'rate' && others.draft.join() === 'rate', JSON.stringify(others));
 
   // Show opponent: off on a fresh device, remembered once pressed
   const team = page => page.evaluate(() => {

@@ -4599,8 +4599,13 @@ function vidiLines(gwIdx) {
       if (n > 0) bits.push(`${icon} ${word(n)}`);
     }
     if (!bits.length) continue;
-    const fx = teamFixturesInGw(p.team, gwN).find(f => f.started) || teamFixturesInGw(p.team, gwN)[0] || null;
-    const live = !!(fx && fx.started && !fxOver(fx));
+    // Player events are totals for the round. As in the match centre,
+    // once a second fixture starts we cannot assign one of them a goal.
+    const fixtures = teamFixturesInGw(p.team, gwN);
+    const started = fixtures.filter(f => f.started);
+    const combined = started.length > 1;
+    const fx = combined ? null : started[0] || fixtures[0] || null;
+    const live = started.some(f => !fxOver(f));
     // his contribution to the round, not a delta: a derived tape has no
     // "since last time" to measure against, and the total is the truer number
     const pts = statPoints(p, s);
@@ -4616,9 +4621,11 @@ function vidiLines(gwIdx) {
     let score = '';
     if ((s.g || 0) > 0 && fx && fx.hs != null)
       score = ` — ${TEAM_BY_NAME[fx.home]?.short || fx.home} ${fx.hs}\u2013${fx.as} ${TEAM_BY_NAME[fx.away]?.short || fx.away}`;
-    const at = fx ? `${TEAM_BY_NAME[fx.home]?.short || fx.home} v ${TEAM_BY_NAME[fx.away]?.short || fx.away}` : `GW${gwN}`;
-    const sortKick = fx && fx.date ? Date.parse(fx.date) : 0;
-    const order = { at, live, sortKick, matchKey: String(fx?.id ?? p.team), playerName: p.name, playerId: p.id };
+    const at = combined ? `${p.club} · GW${gwN} combined`
+      : fx ? `${TEAM_BY_NAME[fx.home]?.short || fx.home} v ${TEAM_BY_NAME[fx.away]?.short || fx.away}` : `GW${gwN}`;
+    const sortKick = combined ? Math.max(...started.map(f => Date.parse(f.date) || 0))
+      : fx && fx.date ? Date.parse(fx.date) : 0;
+    const order = { at, live, sortKick, matchKey: combined ? `combined:${p.team}` : String(fx?.id ?? p.team), playerName: p.name, playerId: p.id };
     out.push({ key: `${gwN}:${p.id}`, ...order, pts,
       txt: `${bits.join(' \u00b7 ')} — ${p.name} (${p.club}) — ${who}${haul}${score}` });
     // the Lobus Klaxon: declarations are GONE (Marc, UAT night — "remove the
@@ -6188,7 +6195,7 @@ function renderPass() {
     case 'transfers': main.innerHTML = viewTransfers(); bindTransfers(); break;
     case 'cup': main.innerHTML = viewCup(); bindCup(); break;
     case 'table': main.innerHTML = viewTable(); bindTable(); break;
-    case 'data': main.innerHTML = viewData(); bindData(); break;
+    case 'data': renderDataRoom(main); break;
     case 'fixtures': main.innerHTML = viewFixtures(); bindFixtures(); break;
     case 'media': main.innerHTML = viewMedia(); bindMedia(); break;
     case 'rules': main.innerHTML = viewRules(); break;
@@ -8151,9 +8158,9 @@ const DEFAULT_COL_KEYS = live => live
 // which is three parts last season, so the order read as random and every
 // card had to be opened to see this year (usage counter, 30 Nov to 18 Dec
 // 2026: 1,033 cards opened from the Trough). Rate is on the card now, and is
-// still a column in Scouting tools. The Draft Console and the Data Room are
-// left as they were.
-const MOBILE_COL_KEYS = live => live && state.view === 'transfers' ? ['pts'] : ['rate'];
+// still a column in Scouting tools. Ben, 19 Dec: the same default for
+// Player Explorer. Keep the Draft Console and explicit columns unchanged.
+const MOBILE_COL_KEYS = live => live && ['transfers', 'data'].includes(state.view) ? ['pts'] : ['rate'];
 // V2 deliberately retires the old, sprawling defaults once. Managers can
 // still add anything back; a clean first render now fits (Ben, 5 Aug).
 const COL_PREFS_KEY = `${LS_NS}-cols-v2`;
@@ -11257,7 +11264,7 @@ function bindTransfers() {
     setTimeout(() => {
       tradeWith.onchange();
       const cb = pickers.querySelector(`[data-trside="theirs"][value="${tf.get}"]`);
-      if (cb) cb.checked = true;
+      if (cb) { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); }
     }, 0);
   }
   if (tradeWith) {
@@ -11279,20 +11286,41 @@ function bindTransfers() {
           ${col(`${esc(managerName(mid))} gives`, mine, 'mine')}
           ${col(`${esc(managerName(other))} gives`, theirs, 'theirs')}
         </div>
+        <p id="tradeCheck" role="status" aria-live="polite" style="font-size:12px;margin:0 0 8px"></p>
         <input type="text" id="tradeTerms" maxlength="200" placeholder="Side terms (optional) — loan-backs, first refusals, the nonsense…" style="width:100%;margin-bottom:8px">
-        <button class="btn small" id="tradeGo">Propose trade</button>`;
+        <button class="btn small" id="tradeGo" aria-describedby="tradeCheck">Propose trade</button>`;
       const tradeGo = pickers.querySelector('#tradeGo');
       if (!tradeGo) return;
+      // Check the landing squads on every edit, and again on submit in
+      // case another deal or a deadline intervened. The desk still decides.
+      const feedback = pickers.querySelector('#tradeCheck');
+      const readTrade = () => {
+        const ids = side => [...pickers.querySelectorAll(`[data-trside="${side}"]:checked`)].map(x => +x.value);
+        const give = ids('mine'), get = ids('theirs'), problems = [];
+        const gw = transferGw();
+        const check = (id, outIds, inIds) => {
+          const squad = squadAt(id, gw);
+          const after = [...squad.filter(p => !outIds.includes(p.id)), ...inIds.map(pid => PLAYER_BY_ID[pid])];
+          if (after.some(p => !p) || after.length !== squad.length) {
+            problems.push(`${managerName(id)}'s squad changed. Choose again.`);
+          } else if (!squadShapeOk(after)) {
+            problems.push(`${managerName(id)} - ${shapeWhy(after)}.`);
+          }
+        };
+        if (give.length !== get.length) problems.push(`${give.length} for ${get.length}. Pick the same number each way.`);
+        else if (give.length) { check(mid, give, get); check(other, get, give); }
+        else problems.push('Pick at least one player on each side.');
+        feedback.textContent = problems.join(' ') || `${give.length} for ${get.length}. Both squads fit.`;
+        feedback.className = problems.length && (give.length || get.length) ? 'warn' : 'muted';
+        tradeGo.setAttribute('aria-disabled', String(!!problems.length));
+        return { give, get, valid: !problems.length };
+      };
+      pickers.onchange = e => { if (e.target.matches('[data-trside]')) readTrade(); };
+      readTrade();
       tradeGo.onclick = async () => {
         if (!actGuard(mid, 'trade')) return;
-        const give = [...pickers.querySelectorAll('[data-trside="mine"]:checked')].map(x => +x.value);
-        const get = [...pickers.querySelectorAll('[data-trside="theirs"]:checked')].map(x => +x.value);
-        if (!give.length || !get.length) { toast('Pick at least one player on each side'); return; }
-        if (give.length !== get.length) { toast(`Same number each way — you've ticked ${give.length} for ${get.length}`); return; }
-        const giveSet = new Set(give), getSet = new Set(get);
-        const meAfter = [...squadAt(mid, transferGw()).filter(p => !giveSet.has(p.id)), ...get.map(pid => PLAYER_BY_ID[pid])];
-        const themAfter = [...squadAt(other, transferGw()).filter(p => !getSet.has(p.id)), ...give.map(pid => PLAYER_BY_ID[pid])];
-        if (!squadShapeOk(meAfter) || !squadShapeOk(themAfter)) { toast('That combination breaks a squad’s position limits'); return; }
+        const { give, get, valid } = readTrade();
+        if (!valid) { toast(feedback.textContent); return; }
         const terms = $('#tradeTerms').value.trim();
         if (!await confirmSheet({
           title: `Propose to ${esc(managerName(other))}?`,
@@ -13166,10 +13194,21 @@ const DATA_TABS = [
   ['records', 'Records'],
   ['archive', 'Archive'],
 ];
+// A sort, a filter or a live update replaces the tables. Keep each
+// scrollport independent, including when a different card disappears.
+function renderDataRoom(main) {
+  const offsets = new Map([...main.querySelectorAll('[data-grid]')].map(el => [el.dataset.grid, el.scrollLeft]));
+  const sort = document.activeElement?.dataset.stsort;
+  main.innerHTML = viewData();
+  bindData();
+  for (const el of main.querySelectorAll('[data-grid]')) {
+    if (offsets.has(el.dataset.grid)) el.scrollLeft = offsets.get(el.dataset.grid);
+  }
+  if (sort) main.querySelector(`[data-stsort="${sort}"]`)?.focus({ preventScroll: true });
+}
 function viewData() {
   const tab = DATA_TABS.some(([id]) => id === dataView.tab) ? dataView.tab : 'players';
   const standings = h2hStandings(false);
-  const archive = recordBookCards();
   const groups = {
     players: () => [playerExplorerCard(), compareCard(), treatmentRoomCard()],
     fixtures: () => [fixtureMatrixCard()],
@@ -13189,12 +13228,12 @@ function viewData() {
     // last season stands on its own (Marc, 15 Sept 2026): it is a different
     // competition with its own record book, and it was burying this season's
     // honours under four cards of 2025/26 the moment anybody opened Records
-    archive: () => [archive || '<div class="card"><h2>The Archive</h2><p class="muted" style="font-size:12.5px">Nothing shelved yet. The archive opens when a season closes.</p></div>'],
+    archive: () => [recordBookCards() || '<div class="card"><h2>The Archive</h2><p class="muted" style="font-size:12.5px">Nothing shelved yet. The archive opens when a season closes.</p></div>'],
   };
   const body = groups[tab]().filter(Boolean).join('');
   return `
-  <div class="team-controls card">
-    ${DATA_TABS.map(([id, label]) => `<button class="btn small ${tab === id ? '' : 'ghost'}" data-dtab="${id}">${esc(label)}</button>`).join('')}
+  <div class="team-controls card data-tabs">
+    ${DATA_TABS.map(([id, label]) => `<button class="btn small ${tab === id ? '' : 'ghost'}" data-dtab="${id}" aria-pressed="${tab === id}">${esc(label)}</button>`).join('')}
   </div>
   ${body || '<div class="card"><p class="muted" style="font-size:12.5px">Nothing here yet &mdash; this section fills up once the season has something to say.</p></div>'}`;
 }
@@ -13389,7 +13428,7 @@ function pointsGridCard(standings) {
   // their own, where there is room to say what they mean.
   return `<div class="card" style="margin-bottom:18px">
     <h2>Points, Week by Week</h2>
-    <div style="overflow-x:auto">
+    <div data-grid="points" data-pin="1">
     <table class="pool-table" style="font-size:12px">
       <thead><tr><th>Team</th>${gws.map(gwHead).join('')}<th class="num act">Total</th></tr></thead>
       <tbody>${standings.map((r, ri) => `<tr>
@@ -13459,14 +13498,14 @@ function starterGridCard(standings) {
   rows.sort((a, b) => (a[key] - b[key]) * natural * dir || a.pos - b.pos);
   const lo = gws.map((_, k) => Math.min(...rows.map(x => x.cells[k].st)));
   const arrow = k => (key === k ? (natural * dir === 1 ? ' &#9652;' : ' &#9662;') : '');
-  const th = (k, label, title) => `<th class="num act" data-stsort="${k}" style="cursor:pointer" title="${esc(title)}">${label}${arrow(k)}</th>`;
+  const th = (k, label, title) => `<th class="num" scope="col" aria-sort="${key !== k ? 'none' : natural * dir === 1 ? 'ascending' : 'descending'}"><button type="button" data-stsort="${k}" title="${esc(title)}" aria-label="${esc(title)}">${label}<span aria-hidden="true">${arrow(k)}</span></button></th>`;
   return `<div class="card" style="margin-bottom:18px">
     <h2>Starters, Week by Week</h2>
-    <p class="muted" style="font-size:11.5px;margin:0 0 10px">How many of the eleven you actually fielded had started their own match, with the auto-subs already counted in &mdash; a man who came off your bench and started for his club counts as a starter. <b>On 1</b> is the other end of the same eleven: men who did get on and returned a single point. A man who never got on at all is not here either way &mdash; the auto-sub takes him out of your eleven before any of this is counted. Tap a heading on the right to sort.</p>
-    <div style="overflow-x:auto">
+    <p class="muted" style="font-size:11.5px;margin:0 0 10px">Starters include auto-subs who started for their clubs. A player who never got on at all is not here. <b>On 1</b> counts anyone who scored a single point. Tap # or a total to sort.</p>
+    <div data-grid="starters" data-pin="2">
     <table class="pool-table" style="font-size:12px">
       <thead><tr>
-        <th class="num" data-stsort="pos" style="cursor:pointer" title="League position">#${arrow('pos')}</th>
+        ${th('pos', '#', 'League position')}
         <th>Team</th>${gws.map(gwHead).join('')}
         ${th('st', 'Starters', 'Starters across the season — tap to sort')}
         ${th('one', 'On 1', 'Men who got on and returned a single point — tap to sort')}
@@ -13476,9 +13515,9 @@ function starterGridCard(standings) {
         <td class="num muted">${x.pos}</td>
         <td style="white-space:nowrap"><b>${esc(x.r.team || x.r.name)}</b></td>
         ${x.cells.map((c, k) => `<td class="num ${c.st === lo[k] && c.played ? 'down' : 'muted'}" title="${c.st} of ${c.played} who played started${c.one ? `, ${c.one} of them on a single point` : ''}">${c.played ? c.st : '&mdash;'}</td>`).join('')}
-        <td class="num act" style="font-weight:700">${x.st}</td>
-        <td class="num act muted">${x.one}</td>
-        <td class="num act">${x.score}</td>
+        <td class="num" style="font-weight:700">${x.st}</td>
+        <td class="num muted">${x.one}</td>
+        <td class="num">${x.score}</td>
       </tr>`).join('')}</tbody>
     </table></div>
     <p class="muted" style="font-size:10.5px;margin-top:8px">Eleven starters is a clean week. The number drops when somebody is benched by his club, comes on late, or does not get on at all and the auto-sub brings on another substitute in his place. The lowest count each week is marked.</p>
@@ -13505,7 +13544,7 @@ function rankGridCard(standings) {
   const ord = n => (n === 1 ? '1st' : n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`);
   return `<div class="card" style="margin-bottom:18px">
     <h2>Ranking, Week by Week</h2>
-    <div style="overflow-x:auto">
+    <div data-grid="rank" data-pin="1">
     <table class="pool-table" style="font-size:12px">
       <thead><tr><th>Team</th>${gws.map(gwHead).join('')}</tr></thead>
       <tbody>${standings.map(r => `<tr>
@@ -13617,7 +13656,7 @@ function averagesCard(standings) {
   const steadiest = Math.min(...rows.map(r => r.sd));
   return `<div class="card" style="margin-bottom:18px">
     <h2>Averages <span class="muted" style="font-weight:400;font-size:12px">${gws.length} settled gameweek${gws.length === 1 ? '' : 's'}</span></h2>
-    <div style="overflow-x:auto">
+    <div data-grid="averages" data-pin="1">
     <table class="pool-table">
       <thead><tr><th>Team</th>
         <th class="num" title="Average score across the settled weeks">Mean</th>
@@ -13794,7 +13833,7 @@ function predictionCard() {
     <p class="muted" style="font-size:11.5px;margin:0 0 10px">${provenance}</p>
 
     <p class="muted" style="font-size:11px;margin:14px 0 4px;text-transform:uppercase;letter-spacing:.08em">Week by week</p>
-    <div style="overflow-x:auto"><table class="pool-table">
+    <div data-grid="pred-round" data-pin="1"><table class="pool-table">
       <thead><tr><th>GW</th><th style="text-align:center">Six games</th>
         <th class="num">Right</th><th class="num" title="Every game called this season">Running</th><th class="num">%</th></tr></thead>
       <tbody>${byGw.map(g => `<tr${g.i === pick ? ' style="font-weight:600"' : ''}>
@@ -13807,13 +13846,13 @@ function predictionCard() {
     </table></div>
 
     <p class="muted" style="font-size:11px;margin:16px 0 4px;text-transform:uppercase;letter-spacing:.08em">GW${GAMEWEEKS[pick].n}, game by game</p>
-    <div style="overflow-x:auto"><table class="pool-table">
+    <div data-grid="pred-matches" data-pin="1"><table class="pool-table">
       <thead><tr><th>Tie</th><th class="num">Result</th><th>We said</th><th class="num">&nbsp;</th></tr></thead>
       <tbody>${games}</tbody>
     </table></div>
 
     <p class="muted" style="font-size:11px;margin:16px 0 4px;text-transform:uppercase;letter-spacing:.08em">By team</p>
-    <div style="overflow-x:auto"><table class="pool-table">
+    <div data-grid="pred-team" data-pin="1"><table class="pool-table">
       <thead><tr><th>Team</th><th class="num">Games</th><th class="num">Called right</th><th class="num">%</th>
         <th class="num" title="Of the weeks this manager won, how many the projection said he would">Wins called</th></tr></thead>
       <tbody>${teams.map(t => `<tr>
@@ -13892,7 +13931,7 @@ function crystalBallCard(standings) {
   const wasteful = [...rows].sort((x, y) => y.waste - x.waste)[0];
   return `<div class="card" style="margin-bottom:18px">
     <h2>The Crystal Ball</h2>
-    <div style="overflow-x:auto">
+    <div data-grid="odds" data-pin="1">
     <table class="pool-table">
       <thead><tr><th>Team</th>
         <th class="num" title="Your win-draw-loss record against all eleven managers each finished week">Vs all</th>
@@ -15466,7 +15505,7 @@ function managerPerformanceCard() {
   const tabs = `<div class="pool-controls" style="margin:0 0 10px">${Object.entries(PERF_VIEWS)
     .map(([k, v]) => `<button class="btn small ${perf.view === k ? '' : 'ghost'}" data-perfview="${k}">${esc(v.label)}</button>`).join('')}</div>`;
   const head = `<h2>Managerial Performance <span class="muted" style="font-weight:400;font-size:12px">points against par</span></h2>${tabs}`;
-  const table = `<div style="overflow-x:auto"><table class="pool-table">
+  const table = `<div data-grid="managers" data-pin="2"><table class="pool-table">
       <thead><tr><th class="num">#</th><th>Team</th>
         ${els.map(el => `<th class="num" title="${esc(el.title)}">${esc(el.label)}</th>`).join('')}
         <th class="num act">Total</th></tr></thead>
@@ -15484,7 +15523,7 @@ function managerPerformanceCard() {
       : el.key === 'trade' ? '<th class="num" title="Completed moves judged">Moves</th>' : '';
     return `<p class="muted" style="font-size:11px;margin:16px 0 4px;text-transform:uppercase;letter-spacing:.08em">${esc(el.label)} &middot; ${pc(perf.share[el.key])}% of the spread right now</p>
       <p class="muted" style="font-size:11px;margin:0 0 6px">${el.blurb}</p>
-      <div style="overflow-x:auto"><table class="pool-table">
+      <div data-grid="manager-${el.key}" data-pin="2"><table class="pool-table">
         <thead><tr><th class="num">#</th><th>Team</th>${extra}<th class="num act">${esc(el.raw)}</th></tr></thead>
         <tbody>${order.map(r => `<tr>
           <td class="num muted">${perf.ranks[el.key].get(r.m.id)}</td>
@@ -15504,10 +15543,13 @@ function managerPerformanceCard() {
     ${detail}
   </div>`;
 }
+const tablePhone = matchMedia('(max-width: 700px)');
+tablePhone.addEventListener('change', () => {
+  document.querySelectorAll('.standings-table .bd-tr td[colspan]').forEach(td => {
+    if (td.colSpan !== 4) td.colSpan = tablePhone.matches ? 5 : 10;
+  });
+});
 function viewTable() {
-  const ranked = [...state.managers]
-    .map(m => ({ ...m, pts: managerPoints(m.id) }))
-    .sort((a, b) => b.pts - a.pts);
   // INVESTIGATION UPDATE card removed (Ben, 2 Aug: old Calciopoli gag, goes)
   // Lee (twice): the FULL table must be the first thing this page shows, and
   // the dense H2H-table look beats the big expandable rows. Fixtures and the
@@ -15526,19 +15568,19 @@ function viewTable() {
   const form = mode === 'overall' ? null : formStandings(formN);
   const standings = form ? null : h2hStandings(false);
   const rowsData = form ? form.rows : standings;
+  // Match the figure in this row. Overall stops at GW33, Form uses only
+  // the selected settled weeks. A player sold since can still have earned it.
+  const rounds = form ? finishedGwIdxs().slice(-formN) : GAMEWEEKS.slice(0, REGULAR_GWS).map((_, i) => i);
   const toggles = `<div class="pool-controls" style="margin:0 0 10px">
       <button class="btn small ${mode === 'overall' ? '' : 'ghost'}" data-tblmode="overall">Overall</button>
       <button class="btn small ${mode === 'overall' ? 'ghost' : ''}" data-tblmode="form">Form</button>
-      <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px">over the last
+      ${form ? `<label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px">over the last
         <select id="tblFormN" aria-label="How many gameweeks the form table covers">
           ${Array.from({ length: maxN }, (_, i) => i + 1).map(n => `<option value="${n}" ${formN === n ? 'selected' : ''}>${n}</option>`).join('')}
-        </select> gameweek${formN === 1 ? '' : 's'}</label>
+        </select> gameweek${formN === 1 ? '' : 's'}</label>` : ''}
     </div>`;
-  const formNote = form ? (form.counted === 0
-    ? '<p class="muted" style="font-size:11.5px;margin-bottom:8px">Form begins after GW1 — nothing has finished yet, so this is the constitutional order.</p>'
-    : form.counted < mode
-      ? `<p class="muted" style="font-size:11.5px;margin-bottom:8px">Only ${form.counted} gameweek${form.counted === 1 ? '' : 's'} finished so far — form is judged on what exists.</p>`
-      : '') : '';
+  const formNote = form && !form.counted
+    ? '<p class="muted" style="font-size:11.5px;margin-bottom:8px">Form begins after GW1 — nothing has finished yet, so this is the constitutional order.</p>' : '';
   const moveTag = m => {
     if (!form || form.counted === 0) return '';
     const d = form.overallPos[m.id] - (rowsData.findIndex(r => r.id === m.id) + 1);
@@ -15546,7 +15588,9 @@ function viewTable() {
       : d < 0 ? `<span class="form-move down" title="vs overall position">&#9660;${-d}</span>`
       : '<span class="form-move flat" title="vs overall position">&ndash;</span>';
   };
-  const nCols = form ? 4 : 10; // QF column retired — the bracket below carries it now
+  // Spanning hidden W/D/L columns in a fixed-layout phone table creates
+  // five phantom columns and crushes the club name when the row opens.
+  const nCols = form ? 4 : tablePhone.matches ? 5 : 10;
   return `
     <div class="card" style="margin-bottom:14px">
       <h2>The Table <span class="muted" style="font-weight:400;font-size:12px">${form ? `points over the last ${form.counted || 0} finished GW${form.counted === 1 ? '' : 's'} &middot; informational only` : ''}</span></h2>
@@ -15576,10 +15620,8 @@ function viewTable() {
           <tr class="bd-tr" id="bd-${m.id}" style="display:none"><td colspan="${nCols}">
             ${(() => { const md = supportersMood(m.id); return `<p style="font-size:12.5px;margin-bottom:2px">&#128227; <b>${esc(md.t)}</b> <span class="muted" style="font-size:11.5px">${esc(md.line)}</span></p>`; })()}
             ${(() => { const rr = clubRecordsHtml(m.id); return rr.length ? `<div style="margin-bottom:8px">${rr.join('')}</div>` : ''; })()}
-            ${managerSquad(m.id).map(p => ({ p, c: contributedPoints(m.id, p.id), r: playerPoints(p.id) }))
-              .sort((a, b) => b.c - a.c)
-              .map(({ p, c, r }) => `<div class="squad-row" title="Season: ${esc(r.lines.join(' · ') || 'nothing yet')}"><span class="pos-badge pos-${p.pos}">${p.pos}</span>${photoImg(p)}<span>${esc(p.name)}</span><span class="muted" style="margin-left:8px;font-size:11.5px">${esc(r.lines.join(' · '))}</span><span class="sp-pts">${c}</span></div>`).join('') || '<span class="muted">Empty squad</span>'}
-            <p class="muted" style="font-size:11px;margin:6px 0 4px">Points shown are what each player banked while in the starting XI.</p>
+            ${tableContributions(m.id, rounds, form ? m.win : m.ovr)}
+            <p class="muted" style="font-size:11px;margin:6px 0 4px">Fantasy points from ${form ? 'the selected weeks' : 'the regular season'}, including auto-subs and former players.</p>
           </td></tr>`;
         }).join('')}
         </tbody>
@@ -15590,13 +15632,20 @@ function viewTable() {
     ${h2hMatrixCard()}
     ${bracketCard()}`;
 }
-// team data: who can't leave the Trough alone (moved to the Data Room, 1 Aug)
-// every player who has banked a point in this manager's XI this season, the
-// departed included (Marc, 9 Aug: the league table's breakdown only knows the
-// CURRENT squad, so anyone traded away or dropped vanishes from it entirely)
-function seasonContributors(mid) {
+function tableContributions(mid, rounds, total) {
+  const rows = seasonContributors(mid, rounds, total).filter(r => r.picked || r.pts);
+  const bonus = lobusBonusTotal(mid, rounds);
+  const list = rows.map(({ p, pts, gone, picked }) => `
+    <div class="squad-row" data-contributor="${p.id}"><span class="pos-badge pos-${p.pos}">${p.pos}</span>${photoImg(p)}
+      <span class="contributor-name">${esc(p.name)}${gone ? ' <small class="muted">(former)</small>' : ''}</span>
+      <span class="muted" style="margin-left:auto;font-size:11.5px">XI ×${picked}</span><span class="sp-pts">${pts}</span></div>`).join('');
+  return (list || '<span class="muted">No points recorded yet.</span>')
+    + (bonus ? `<div class="squad-row">Lobus bonus<span class="sp-pts">${bonus}</span></div>` : '');
+}
+// Shared by the full season ledger and the two league table breakdowns.
+function seasonContributors(mid, rounds = GAMEWEEKS.map((_, i) => i), total = managerPoints(mid)) {
   const tally = new Map(), heldFor = new Map(), pickedFor = new Map();
-  for (let i = 0; i < GAMEWEEKS.length; i++) {
+  for (const i of rounds) {
     // points stay unbounded — a week with no stats scores nothing anyway — but
     // the GW counts only run to what has actually happened, or every current
     // pick would read 38 (Marc, 9 Aug)
@@ -15608,7 +15657,6 @@ function seasonContributors(mid) {
     }
   }
   const owned = new Set(managerSquad(mid).map(p => p.id));
-  const total = managerPoints(mid);
   return [...tally.entries()]
     .map(([pid, pts]) => ({
       p: PLAYER_BY_ID[pid], pts,
@@ -15665,7 +15713,7 @@ function fixtureMatrixCard() {
         <option value="club" ${fdrView.sort === 'club' ? 'selected' : ''}>Club A&ndash;Z</option>
       </select>
     </div>
-    <div style="overflow-x:auto"><table class="pool-table" style="font-size:11.5px">
+    <div data-grid="fixtures" data-pin="1"><table class="pool-table" style="font-size:11.5px">
       <thead><tr><th>Club</th>${gwNs.map(n => `<th class="num">GW${n}</th>`).join('')}<th class="num act" title="Total opponent difficulty over the window — lower is kinder">FDR</th></tr></thead>
       <tbody>${rows.map(r => `<tr>
         <td style="white-space:nowrap"><b>${esc(short(r.team))}</b> <span class="muted">${esc(r.team)}</span></td>
@@ -15851,10 +15899,13 @@ function playerExplorerBody() {
   const total = pool.length;
   const shown = pool.slice(0, dataView.limit);
   const clubs = [...new Set(PLAYERS.map(p => p.team))].sort();
-  return `<div class="card" style="margin-top:14px">
+  const filters = [dataView.scope !== 'all', dataView.owner != null, dataView.pos, dataView.club, dataView.minMin, dataView.win].filter(Boolean).length;
+  return `<div class="card data-explorer" style="margin-top:14px">
     <h2>The Player Explorer <span class="muted" style="font-weight:400;font-size:12px">every player, every stat, and who has him</span></h2>
-    <div class="pool-controls">
-      <input type="text" id="dxQ" placeholder="Search ${PLAYERS.length} players&hellip;" value="${esc(dataView.q)}">
+    <div class="pool-controls dx-search">
+      <input type="text" id="dxQ" aria-label="Search players" placeholder="Search ${PLAYERS.length} players&hellip;" value="${esc(dataView.q)}">
+      <button type="button" id="dxToggle" class="btn ghost small" aria-expanded="${!!dataView.filtersOpen}" aria-controls="dxFilters">Filters${filters ? ` (${filters})` : ''}</button>
+      <div id="dxFilters">
       <select id="dxScope" aria-label="Ownership">
         <option value="all" ${dataView.scope === 'all' ? 'selected' : ''}>Everyone</option>
         <option value="owned" ${dataView.scope === 'owned' ? 'selected' : ''}>Owned only</option>
@@ -15869,8 +15920,11 @@ function playerExplorerBody() {
       <select id="dxMin" aria-label="Minimum minutes played" title="Per-90 columns are meaningless on a small sample — set a floor before trusting them. Inside a window the floor counts that window's minutes, not the season's">
         ${minMinutesSteps(dataView.win || null).map(n => `<option value="${n}" ${Math.min(dataView.minMin, windowMinutesCap(dataView.win || null)) === n ? 'selected' : ''}>${n ? `${n}+ mins (${Math.round(n / 90)} match${n / 90 === 1 ? '' : 'es'})` : 'Any minutes'}</option>`).join('')}
       </select>
+      <div class="dx-window">${statWindowHtml(dataView.win || null)}</div>
+      </div>
     </div>
-    ${statWindowHtml(dataView.win || null)}
+    ${dataView.win ? `<p class="dx-window-note muted">Stats over ${esc(windowLabel(dataView.win))}</p>` : ''}
+    <div class="dx-tools">
     ${(() => {
       const sel = compareIds();
       const n = sel.length;
@@ -15878,11 +15932,12 @@ function playerExplorerBody() {
       return `<div class="pool-controls" style="margin:0 0 10px">
         <button class="btn small ${n >= 2 ? '' : 'ghost'}" id="dxCompare" ${n >= 2 ? '' : 'disabled'} title="${n >= 2 ? 'Compare these' : 'Tick at least two players first'}">&#9878; Compare${n ? ` (${n}/${COMPARE_MAX})` : ''}</button>
         ${n ? `<span class="muted" style="font-size:11.5px">${names.map(esc).join(' v ')}</span>
-        <button class="btn ghost small" id="dxClearCmp">Clear</button>` : `<span class="muted" style="font-size:11.5px">Tick two or three players to compare them &mdash; the same list the Draft Console and the Trough use.</span>`}
+        <button class="btn ghost small" id="dxClearCmp">Clear</button>` : `<span class="muted dx-help" style="font-size:11.5px">Tick two or three players to compare them &mdash; the same list the Draft Console and the Trough use.</span>`}
       </div>`;
     })()}
     ${scoutViewHtml('data')}
-    <div style="overflow-x:auto"><table class="pool-table">
+    </div>
+    <div data-grid="players" data-pin="2"><table class="pool-table">
       <thead><tr>
         <th title="Tick two players to compare them" aria-label="Compare"></th>
         <th data-dxsort="name">Player</th>
@@ -15917,6 +15972,11 @@ function bindExplorer() {
     if (!refocus) return;
     const box = document.getElementById('dxQ');
     if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
+  };
+  const toggle = document.getElementById('dxToggle');
+  toggle.onclick = () => {
+    dataView.filtersOpen = !dataView.filtersOpen;
+    toggle.setAttribute('aria-expanded', String(dataView.filtersOpen));
   };
   const q = document.getElementById('dxQ');
   q.oninput = e => { dataView = { ...dataView, q: e.target.value, limit: 40 }; redraw(true); };
@@ -15972,13 +16032,13 @@ function bindFixtureMatrix() {
 }
 // the Lobus bonus rides on the manager's total but belongs to no single player,
 // so it gets its own line — otherwise the rows quietly fail to sum (ledger #1)
-function lobusBonusTotal(mid) {
+function lobusBonusTotal(mid, rounds = GAMEWEEKS.map((_, i) => i)) {
   const bonus = +state.settings.lobusBonus || 0;
   if (!bonus) return 0;
   const lob = state.lobus?.[mid];
   if (!lob) return 0;
   let t = 0;
-  for (let i = 0; i < GAMEWEEKS.length; i++) {
+  for (const i of rounds) {
     if (!effectiveXI(mid, i).xi.includes(lob)) continue;
     const s = gwEvent(i)?.playerStats?.[lob];
     if (s && (s.g || 0) + (s.a || 0) > 0) t += bonus;
@@ -16091,7 +16151,7 @@ function tradeRecordCard() {
   const sign = n => `${n >= 0 ? '+' : ''}${n}`;
   const deal = d => d ? `<span class="muted" style="font-size:11.5px">${esc(d.label)}</span> <b>${sign(d.diff)}</b>` : '<span class="muted">&mdash;</span>';
   return `<div class="card toplist" style="margin-top:14px">${head}${toggle}
-    <div style="overflow-x:auto"><table class="pool-table">
+    <div data-grid="deals" data-pin="1"><table class="pool-table">
       <thead><tr><th>Team</th><th class="num">Judged</th><th class="num act">Net</th><th>Best</th><th>Worst</th></tr></thead>
       <tbody>${list.map((r, i) => `<tr>
         <td style="white-space:nowrap"><b>${esc(teamName(r.id))}</b> <span class="muted" style="font-size:11px">${esc(managerName(r.id))}</span>
@@ -16109,31 +16169,31 @@ function tradeRecordCard() {
 function troughActivityCard() {
   const rows = state.managers.map(m => {
     const mine = state.transfers.filter(t => t.managerId === m.id);
-    return {
-      id: m.id,
-      signs: mine.filter(t => !t.trade && !t.waiver).length,
-      claims: mine.filter(t => t.waiver).length,
-      trades: mine.filter(t => t.trade).length,
-      total: mine.length,
-    };
+    // The wire records one line per player. Count each identified trade
+    // once per club, leaving legacy deals with no shared ID independent.
+    const trades = new Set(mine.filter(t => t.trade).map(t => t.trade === true ? t : String(t.trade))).size;
+    const windowWins = mine.filter(t => !t.trade && t.windowDraft).length;
+    const claims = mine.filter(t => !t.trade && !t.windowDraft && t.waiver).length;
+    const signs = mine.filter(t => !t.trade && !t.windowDraft && !t.waiver).length;
+    return { id: m.id, signs, claims, windowWins, trades, total: signs + claims + windowWins + trades };
   }).sort((a, b) => b.total - a.total);
   const max = rows[0]?.total || 0;
   const counts = {};
   for (const t of state.transfers) {
-    if (t.trade) continue; // trades aren't the Trough
+    if (t.trade || t.windowDraft) continue; // only moves through the Trough
     for (const pid of [t.inId, t.outId]) counts[pid] = (counts[pid] || 0) + 1;
   }
   const hot = Object.entries(counts).map(([pid, n]) => ({ p: PLAYER_BY_ID[pid], n }))
     .filter(x => x.p && x.n >= 2).sort((a, b) => b.n - a.n).slice(0, 8);
   return `<div class="card toplist" style="margin-top:14px">
     <h2>Trough Activity <span class="muted" style="font-weight:400;font-size:12px">who can't leave it alone</span></h2>
-    <div style="overflow-x:auto"><table class="pool-table">
-      <thead><tr><th>Manager</th><th class="num">Trough signings</th><th class="num">Waiver claims won</th><th class="num">Trades</th><th class="num">Total moves</th></tr></thead>
+    <div data-grid="trough" data-pin="1"><table class="pool-table">
+      <thead><tr><th>Manager</th><th class="num">Trough</th><th class="num">Weekly waivers</th><th class="num">Window</th><th class="num">Trades</th><th class="num">Total</th></tr></thead>
       <tbody>${rows.map((r, i) => `<tr>
         <td><b>${esc(teamName(r.id))}</b> <span class="muted" style="font-size:11px">${esc(managerName(r.id))}</span>
           ${max > 0 && i === 0 ? '<span class="tag">&#128055; lives at the Trough</span>' : ''}
           ${max > 0 && i === rows.length - 1 && r.total === 0 ? '<span class="tag">hasn\'t touched his team</span>' : ''}</td>
-        <td class="num">${r.signs}</td><td class="num">${r.claims}</td><td class="num">${r.trades}</td>
+        <td class="num">${r.signs}</td><td class="num">${r.claims}</td><td class="num">${r.windowWins}</td><td class="num">${r.trades}</td>
         <td class="num gold">${r.total}</td>
       </tr>`).join('')}</tbody>
     </table></div>
@@ -16408,16 +16468,16 @@ function recordBookCards() {
       const order = S.draft.filter(p => p[0] === 1).sort((a, b) => a[1] - b[1]).map(p => p[2]);
       const nRounds = Math.max(...S.draft.map(p => p[0]));
       const cell = {};
-      for (const [r, , t, player, club, pos] of S.draft) cell[r + ':' + t] = { player, club, pos };
+      for (const [r, pick, t, player, club, pos] of S.draft) cell[r + ':' + t] = { pick, player, club, pos };
       draftCard = `
     <div class="card" style="margin-top:14px">
       <h2>Draft Night — ${esc(S.season)} <span class="muted" style="font-weight:400;font-size:12px">the full board, ${S.draft.length} picks, snake order</span></h2>
-      <div style="overflow-x:auto">
+      <div data-grid="board-${esc(S.season)}" data-pin="1">
       <table class="pool-table" style="font-size:11px">
-        <thead><tr><th></th>${order.map(t => `<th class="num" title="${esc(rows[t].name)}">${init(rows[t].team)}</th>`).join('')}</tr></thead>
+        <thead><tr><th>Rd</th>${order.map(t => `<th scope="col" title="${esc(rows[t].team)}">${esc(rows[t].name)}</th>`).join('')}</tr></thead>
         <tbody>${Array.from({ length: nRounds }, (_, k) => k + 1).map(r => `<tr>
-          <td class="muted">R${r}</td>
-          ${(r % 2 ? order : [...order].reverse()).map(t => { const p = cell[r + ':' + t]; return p ? `<td style="white-space:nowrap"><span class="pos-badge pos-${p.pos}" style="font-size:9px;padding:1px 4px">${p.pos}</span> ${esc(p.player)} <span class="muted" style="font-size:10px">${esc(p.club)}</span></td>` : '<td class="muted">—</td>'; }).join('')}
+          <td class="muted">R${r} ${r % 2 ? '→' : '←'}</td>
+          ${order.map(t => { const p = cell[r + ':' + t]; return p ? `<td style="white-space:nowrap"><small class="muted">#${p.pick}</small> <span class="pos-badge pos-${p.pos}" style="font-size:9px;padding:1px 4px">${p.pos}</span> ${esc(p.player)} <span class="muted" style="font-size:10px">${esc(p.club)}</span></td>` : '<td class="muted">—</td>'; }).join('')}
         </tr>`).join('')}</tbody>
       </table></div>
       <p class="muted" style="font-size:10.5px;margin-top:6px">Even rounds read right-to-left, as the snake intended. First overall: <b>${esc(S.draft[0][3])}</b> to ${esc(rows[S.draft[0][2]].team)}.</p>
@@ -16444,7 +16504,7 @@ function recordBookCards() {
       <h2>The Record Book — ${esc(S.season)} <span class="muted" style="font-weight:400;font-size:12px">mined from Draft Fantasy before we turned the lights off</span></h2>
       ${hon.champion ? `<p class="rules-p">&#127942; <b>Champion: ${esc(hon.champion.team.replace(/\*+$/, ''))}</b> (${esc(hon.champion.name)}) — ${esc(hon.champion.note || 'won the playoffs')}. ${hon.regularSeason ? `${esc(hon.regularSeason.team)} ${esc(hon.regularSeason.note || 'topped the table')}.` : ''}</p>` : ''}
       ${hon.caveat ? `<p class="rules-p muted" style="font-size:11.5px;font-style:italic">${esc(hon.caveat)}</p>` : ''}
-      <div style="overflow-x:auto">
+      <div data-grid="archive-${esc(S.season)}" data-pin="2">
       <table class="pool-table" style="font-size:12px">
         <thead><tr><th></th><th>Team</th><th class="num">P</th><th class="num">W</th><th class="num">D</th><th class="num">L</th><th class="num">+</th><th class="num">&minus;</th><th class="num">Pts</th></tr></thead>
         <tbody>${table.map((r, k) => `<tr>
@@ -16461,7 +16521,7 @@ function recordBookCards() {
     </div>${draftCard}${cupCard}
     <div class="card" style="margin-top:14px">
       <h2>Head-to-head ledger — ${esc(S.season)} <span class="muted" style="font-weight:400;font-size:12px">row's record vs column (W-D-L), grudges included</span></h2>
-      <div style="overflow-x:auto">
+      <div data-grid="ledger-${esc(S.season)}" data-pin="1">
       <table class="pool-table" style="font-size:11px">
         <thead><tr><th></th>${rows.map(c => `<th class="num" title="${esc(c.team)}">${init(c.team)}</th>`).join('')}</tr></thead>
         <tbody>${rows.map((r, i) => `<tr>
