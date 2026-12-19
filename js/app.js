@@ -8146,7 +8146,14 @@ const DEFAULT_COL_KEYS = live => live
 // the fixture lives IN the player cell on phones (.pfx / player-mobile-meta),
 // so the lone decision-number column returns — nothing to drag sideways for
 // (Ben, GW1 eve), and P11c's 320px pin holds
-const MOBILE_COL_KEYS = () => ['rate'];
+// ...and once the season has numbers, the Trough's lone column on a phone is
+// the one the list is ranked by. It opened in points order and printed Rate,
+// which is three parts last season, so the order read as random and every
+// card had to be opened to see this year (usage counter, 30 Nov to 18 Dec
+// 2026: 1,033 cards opened from the Trough). Rate is on the card now, and is
+// still a column in Scouting tools. The Draft Console and the Data Room are
+// left as they were.
+const MOBILE_COL_KEYS = live => live && state.view === 'transfers' ? ['pts'] : ['rate'];
 // V2 deliberately retires the old, sprawling defaults once. Managers can
 // still add anything back; a clean first render now fits (Ben, 5 Aug).
 const COL_PREFS_KEY = `${LS_NS}-cols-v2`;
@@ -8448,7 +8455,9 @@ function scoutSnapshot(surface) {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     name: 'view',
     cols: visibleColKeys(seasonHasStats()),
-    sort: src.sort,
+    // the Trough's projection ranking is not a column a view can name, and
+    // saved as itself it came back as Rate (Fable check, 19 Dec 2026)
+    sort: src.sort === 'next' ? 'pts' : src.sort,
     pos: src.pos,
     team: surface === 'draft' ? src.team : src.club,
     scope: surface === 'draft' ? 'free' : src.scope,
@@ -9369,10 +9378,21 @@ function viewDraftRecap() {
 }
 
 /* ----- my team (lineups + transfers) ----- */
-let teamView = { mid: null, gw: null, transferOut: null, pitchSel: null, showOpp: false };
+/* "Show opponent" is remembered on this device (usage counter, 30 Nov to
+   18 Dec 2026: five managers pressed it 137 times, because every visit began
+   with it off). Looking in on another club's pitch still starts without one. */
+const SHOW_OPP_KEY = `${LS_NS}-show-opp`;
+const showOppPref = () => { try { return localStorage.getItem(SHOW_OPP_KEY) === '1'; } catch { return false; } };
+let teamView = { mid: null, gw: null, transferOut: null, pitchSel: null, showOpp: showOppPref() };
 
 function viewTeam() {
   if (teamView.mid == null) teamView.mid = (whoami && whoami !== -1) ? whoami : state.managers[0].id;
+  // home again after looking in on another club's pitch (bindPitchLinks), by
+  // whichever door: Show opponent goes back to what this device remembers
+  if (teamView.lookIn && teamView.mid === ((whoami && whoami !== -1) ? whoami : state.managers[0].id)) {
+    teamView.lookIn = false;
+    teamView.showOpp = showOppPref();
+  }
   // default to the next UNSETTLED gameweek — after a round goes final (real
   // Tuesday or Simulation Chamber), "current" means next week's team sheet
   // (Wilko, UAT night: "it's still defaulting to gameweek 1")
@@ -9700,7 +9720,14 @@ function bindTeam() {
   $('#teamGw').onchange = e => { teamView.gw = +e.target.value; render(); };
   const gw = teamView.gw, mid = teamView.mid;
   const so = $('#showOpp');
-  if (so) so.onclick = () => { teamView.showOpp = !teamView.showOpp; render(); };
+  if (so) so.onclick = () => {
+    teamView.showOpp = !teamView.showOpp;
+    // remembered for your own club only: a press on another club's pitch is for that look
+    if (teamView.mid === ((whoami && whoami !== -1) ? whoami : state.managers[0].id)) {
+      try { localStorage.setItem(SHOW_OPP_KEY, teamView.showOpp ? '1' : '0'); } catch { /* storage-less: it lasts the visit */ }
+    }
+    render();
+  };
   // --- stadium naming ---
   const cb = $('#clubBtn');
   if (cb) cb.onclick = () => { state.view = 'club'; save(); render(); };
@@ -10846,15 +10873,32 @@ function bindTransfers() {
       if (trPosOn().length) pool = pool.filter(p => trPosOn().includes(p.pos));
       if (transfersView.club) pool = pool.filter(p => p.team === transfersView.club);
       if (q) pool = pool.filter(p => normName(p.name).includes(q) || normName(p.team).includes(q) || normName(p.club).includes(q));
-      const s = transfersView.sort;
+      let s = transfersView.sort;
       const live = seasonHasStats();
       const landingGwN = GAMEWEEKS[transferGw()]?.n ?? null;
+      // what he is worth in the gameweek the deal lands in, on the row itself
+      // (landingProj); ranking by it asks for every man's, so once each a draw
+      const landIdx = transferGw();
+      const landXpMemo = new Map();
+      const landXp = p => {
+        if (!landXpMemo.has(p.id)) landXpMemo.set(p.id, landingProj(p, landIdx));
+        return landXpMemo.get(p.id);
+      };
       // every fixture shown in the Trough is read through the landing-gameweek
       // lens — the same rule Marc applied to the pitch and bench chips
       const cols = STAT_COLS(live).map(c => c.k === 'vs'
         ? { ...c, h: landingGwN ? `GW${landingGwN}` : c.h, t: 'Fixture in the gameweek this deal lands in', v: (m, p) => nextFxHtml(p.team, landingGwN) }
         : c);
-      pool.sort(metricSort(s));
+      /* It sits under his points, in the one number column a phone has, and
+         that column's heading ranks by either. In the column rather than in
+         the line of text beside it: said there, it tipped the longer rows
+         over onto another line (measured on the real league's Trough,
+         19 Dec 2026), and a column can be read down. A manager who has chosen
+         his own columns keeps exactly those. */
+      const projCol = matchMedia('(max-width: 700px)').matches && landingGwN != null && cols.length === 1 && cols[0].k === 'pts';
+      // the Proj ranking only exists where its numbers are on show
+      if (s === 'next' && !projCol) s = transfersView.sort = 'pts';
+      pool.sort(s === 'next' ? (a, b) => (landXp(b) - landXp(a)) || rating(b) - rating(a) : metricSort(s));
       const twNow = troughWindow();
       // the generic "clears when waivers run" said nothing the page banner
       // doesn't already — repeated 400 times it wrapped every row to four
@@ -10882,7 +10926,9 @@ function bindTransfers() {
       <table class="pool-table">
         <thead><tr>
           <th data-trsort="name">Player</th>
-          ${cols.map(c => c.sortable === false ? `<th class="num" data-stat="${c.k}" title="${esc(c.t)}">${c.h}</th>` : `<th class="num" data-stat="${c.k}" data-trsort="${c.k}" title="${esc(c.t)}">${c.h} ${s === c.k ? '▾' : ''}</th>`).join('')}<th class="act" aria-label="Player actions"></th>
+          ${cols.map(c => projCol
+            ? `<th class="num th-two" data-stat="pts" data-trsort="${s === 'pts' ? 'next' : 'pts'}" title="Points this season, over his projection for GW${landingGwN}. Tap to rank by the other.">${c.h} ${s === 'pts' ? '▾' : ''}<button type="button" class="th-proj${s === 'next' ? ' on' : ''}" id="trSortProj" aria-pressed="${s === 'next'}">Proj${s === 'next' ? ' ▾' : ''}</button></th>`
+            : c.sortable === false ? `<th class="num" data-stat="${c.k}" title="${esc(c.t)}">${c.h}</th>` : `<th class="num" data-stat="${c.k}" data-trsort="${c.k}" title="${esc(c.t)}">${c.h} ${s === c.k ? '▾' : ''}</th>`).join('')}<th class="act" aria-label="Player actions"></th>
         </tr></thead>
         <tbody>${shown.map(p => {
           const ownerMid = ownedBy[p.id];
@@ -10908,7 +10954,7 @@ function bindTransfers() {
             : `<button class="btn small ${waiv || locked ? 'ghost' : ''} ${ok || needOut ? '' : 'dim'}" data-trin="${p.id}" data-waiv="${waiv ? 1 : 0}" ${needOut ? 'data-needout="1"' : ''} ${ok || needOut ? '' : `data-why="${esc(why)}" title="${esc(why)}"`}>${locked ? '&#128274;' : waiv ? (claimRank.has(p.id) ? `Claimed #${claimRank.get(p.id)}` : 'Claim') : 'Sign'}</button>`;
           return `<tr class="${statusClass(p)}">
             <td class="pcol"><div class="pcell">${photoImg(p)}<div><button type="button" class="pname plink player-name-btn" data-pcard="${p.id}" title="Open ${esc(playerDisplayName(p))}'s stats">${natFlag(p)} <span class="pn-txt">${esc(playerDisplayName(p))}</span></button>${provChip(p)}<div class="pclub">${flagImg(p.team)} ${esc(p.club)} · <span class="pos-badge pos-${p.pos}">${p.pos}</span> <span class="pfx">· ${nextFxHtml(p.team, landingGwN)}</span>${ownerMid ? ` · <b style="color:var(--text)">${esc(teamName(ownerMid))}</b>${onBlock(p.id) ? ' · <span style="color:var(--accent)">&#128276; transfer-listed</span>' : ''}` : locked ? ' · <span class="muted">&#128274; new arrival</span>' : waiv ? (allWaiv ? '' : ` · <span style="color:var(--accent)">on waivers${clearsTxt ? ` · ${esc(clearsTxt)}` : ''}</span>`) : ' · <span class="muted">free</span>'} ${statusChip(p)}</div></div></div></td>
-            ${cols.map(c => `<td class="num${c.cls || ''}" data-stat="${c.k}">${c.v(m, p)}</td>`).join('')}
+            ${cols.map(c => `<td class="num${c.cls || ''}" data-stat="${c.k}">${c.v(m, p)}${projCol ? `<span class="pxp${s === 'next' ? ' on' : ''}" title="Projected for GW${landingGwN}: his points a game, times his chance of playing, times his club&rsquo;s fixtures that week">${landXp(p) >= 0.05 ? landXp(p).toFixed(1) : '&ndash;'}</span>` : ''}</td>`).join('')}
             <td class="act"><div class="row-actions tr-actions">
               ${compareButtonHtml(p.id)}${watchBtnHtml(mid, p.id)}
               <span class="tr-deal">${action}</span>
@@ -16109,6 +16155,7 @@ function bindPitchLinks() {
     teamView.mid = +b.dataset.pitchview;
     teamView.gw = null;
     teamView.showOpp = false;
+    teamView.lookIn = true;
     state.view = 'team';
     save(); render();
   });
@@ -16784,10 +16831,43 @@ function bindSettings() {
 }
 
 /* ---------------- player stats card ---------------- */
-function showPlayerCard(pid) {
+/* What a man is worth in the round a deal for him would land in (Ian, 18 Dec
+   2026: "I need a one weeker ideally a mid"). The match predictor's own
+   reading of one man (xiProjection): his points a game, times his chance of
+   getting on. Then times his club's fixtures that week, as P1 counts them: a
+   blank is nought and a double is double (the predictor itself counts a
+   double once). So a banned or injured man projects nothing, and a fringe man
+   less than a regular. Not
+   projPts(p, 1): that ignores selection, and mid-round it reads the round in
+   play, where a man whose club has already kicked off projects nought. Every
+   fixture of the round counts, played or not: the demo and the sandbox sit at
+   a round the real calendar has long since finished. The Trough's phone rows
+   and the player card both print this, so the two always agree. */
+function landingProj(p, idx = transferGw()) {
+  const gwN = GAMEWEEKS[idx]?.n;
+  if (!p || gwN == null) return 0;
+  const games = (state.fixtures || []).filter(f => f.gw === gwN && (f.home === p.team || f.away === p.team)).length;
+  return games ? games * playerXp(p) * playChance(p, idx) : 0;
+}
+/* The card's previous and next (usage counter, 30 Nov to 18 Dec 2026: 1,033
+   cards opened from the Trough and 820 shut again by hand, one man at a time).
+   Opened from a list or a pitch, the card knows its neighbours and steps to
+   them without being shut first. */
+function pcardNavFrom(el, pid) {
+  const box = el?.closest?.('tbody, .pitch');
+  if (!box) return null;
+  const ids = [...new Set([...box.querySelectorAll('[data-pcard]')].map(x => +x.dataset.pcard))].filter(id => PLAYER_BY_ID[id]);
+  const i = ids.indexOf(pid);
+  return ids.length > 1 && i >= 0 ? { ids, i } : null;
+}
+function showPlayerCard(pid, opts = {}) {
   const p = PLAYER_BY_ID[pid];
   if (!p) return;
-  $('#pcardOverlay')?.remove();
+  const wasOpen = $('#pcardOverlay');
+  // a step redraws the card in place: still one history entry, so Back shuts it in one press
+  const stepping = !!(opts.step && wasOpen);
+  wasOpen?.remove();
+  const nav = opts.nav || pcardNavFrom(opts.from, pid);
   const owner = state.managers.find(m => managerSquad(m.id).some(x => x.id === pid));
   const pp = playerPoints(pid);
   const gwRows = [];
@@ -16839,6 +16919,9 @@ function showPlayerCard(pid) {
     <div class="quota-bar" style="margin:10px 0">
       <span class="quota-pill">League pts <b class="gold">&nbsp;${pp.pts}</b></span>
       <span class="quota-pill" title="FPL expected points, next gameweek">xPts next ${playerXp(p).toFixed(1)}</span>
+${state.phase === 'season' && seasonHasStats() && GAMEWEEKS[transferGw()] ? `
+      <span class="quota-pill" id="pcardProj" title="The match predictor&rsquo;s reading for GW${GAMEWEEKS[transferGw()].n}: xPts, times his chance of playing, times his club&rsquo;s fixtures that week">Proj GW${GAMEWEEKS[transferGw()].n} ${landingProj(p) >= 0.05 ? landingProj(p).toFixed(1) : '&ndash;'}</span>` : ''}
+      <span class="quota-pill" title="The board&rsquo;s rating: 75% last season&rsquo;s production under league scoring, 25% current FPL valuation">Rate ${Math.round(rating(p))}</span>
     </div>
     ${(() => {
       // Iain, GW1 eve: "see a team's fixtures when I click on a player —
@@ -16868,10 +16951,32 @@ function showPlayerCard(pid) {
     })()}
     <div style="max-height:260px;overflow-y:auto">${gwRows.join('') || '<p class="muted" style="font-size:12px">No gameweek data yet this season.</p>'}</div>
     <div id="pcardActions" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px"></div>
-  </div>`;
-  ov.onclick = e => { if (e.target === ov || e.target.id === 'pcardClose') closeOv(ov); };
+  </div>${nav ? (() => {
+    const before = PLAYER_BY_ID[nav.ids[nav.i - 1]], after = PLAYER_BY_ID[nav.ids[nav.i + 1]];
+    return `<div class="pcard-nav" role="group" aria-label="Step through this list">
+      <button class="btn ghost small" id="pcardPrev" ${before ? '' : 'disabled'} aria-label="${before ? `Previous: ${esc(before.name)}` : 'The top of this list'}">&lsaquo; <span>${before ? esc(before.name) : ''}</span></button>
+      <span class="pcard-nav-count">${nav.i + 1} of ${nav.ids.length}</span>
+      <button class="btn ghost small" id="pcardNext" ${after ? '' : 'disabled'} aria-label="${after ? `Next: ${esc(after.name)}` : 'The end of this list'}"><span>${after ? esc(after.name) : ''}</span> &rsaquo;</button>
+    </div>`;
+  })() : ''}`;
+  if (nav) ov.classList.add('has-nav');
+  ov.onclick = e => {
+    if (e.target === ov || e.target.id === 'pcardClose') { closeOv(ov); return; }
+    const b = nav && e.target.closest?.('#pcardPrev, #pcardNext');
+    if (!b || b.disabled) return;
+    const d = b.id === 'pcardPrev' ? -1 : 1;
+    showPlayerCard(nav.ids[nav.i + d], { nav: { ids: nav.ids, i: nav.i + d }, step: true, focus: b.id });
+  };
   document.body.appendChild(ov);
-  pushOvState(); // phone back button closes the card, not the site
+  if (!stepping) pushOvState(); // phone back button closes the card, not the site
+  if (stepping) {
+    // The page underneath stays where it was. Scrolling it to the man being
+    // read took My Team off its pitch whenever he was also in a table further
+    // down, and a phone puts the page back on close anyway (Fable check,
+    // 19 Dec 2026).
+    const f = opts.focus && ov.querySelector(`#${opts.focus}`);
+    (f && !f.disabled ? f : ov.querySelector('#pcardClose'))?.focus({ preventScroll: true });
+  }
   recordRecentPcard(pid); // feeds the search palette's "recently viewed"
   // context actions — the card is a place to DO things, not just read them
   const acts = ov.querySelector('#pcardActions');
@@ -16954,8 +17059,19 @@ document.addEventListener('click', e => {
   // Opening either during a swap must never send a substitution.
   e.preventDefault();
   e.stopPropagation();
-  showPlayerCard(+t.dataset.pcard);
+  showPlayerCard(+t.dataset.pcard, { from: t });
 }, true);
+// left and right arrows step the card on a laptop, as its two buttons do
+document.addEventListener('keydown', e => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  // Alt+Left and Cmd+Left are the browser's own Back: never ours to take
+  if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  const ov = document.getElementById('pcardOverlay');
+  if (!ov || ov !== [...document.querySelectorAll('.overlay')].at(-1)) return;
+  if (e.target.closest?.('input, textarea, select')) return;
+  const b = ov.querySelector(e.key === 'ArrowLeft' ? '#pcardPrev' : '#pcardNext');
+  if (b && !b.disabled) { e.preventDefault(); b.click(); }
+});
 
 /* ---------------- global player search ----------------
    One box, every player, from anywhere: header 🔍, Cmd/Ctrl+K, or "/".
