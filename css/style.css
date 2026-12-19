@@ -2150,7 +2150,8 @@ body:has(.basket-bar) #toast { bottom: 84px; }
   width: min(480px, calc(100vw - 24px)); padding: 6px; border-radius: 12px;
   background: var(--card); border: 1px solid var(--line); box-shadow: 0 8px 22px rgba(0,0,0,.5);
 }
-.pcard-nav .btn { min-height: 42px; min-width: 0; display: flex; align-items: center; gap: 6px; }
+/* touch-action: quick taps on Next must step, not double-tap zoom, on an iPhone */
+.pcard-nav .btn { min-height: 42px; min-width: 0; display: flex; align-items: center; gap: 6px; touch-action: manipulation; }
 .pcard-nav .btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pcard-nav #pcardNext { justify-content: flex-end; }
 .pcard-nav-count { font-size: 11.5px; color: var(--muted); white-space: nowrap; }

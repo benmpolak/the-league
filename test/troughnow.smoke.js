@@ -22,8 +22,11 @@
  *   - the card steps through the list it was opened from, by button and by
  *     arrow key, on one history entry: Back shuts it in ONE press
  *   - the step bar does not move as the cards change height
+ *   - stepping leaves the page underneath where it was (it once scrolled My
+ *     Team off its pitch), and the browser's own Back keys are left alone
+ *   - a saved scouting view never stores the projection ranking as Rate
  *   - Show opponent survives a reload; looking in on another club's pitch
- *     starts without one and Back to mine restores it
+ *     starts without one, a press there is not remembered, and home restores it
  *
  * Usage: python3 -m http.server 8125 (repo root) then node test/troughnow.smoke.js
  */
@@ -164,6 +167,7 @@ const tick = (ms = 250) => new Promise(r => setTimeout(r, ms));
   chk('phone: a tap on the Proj label itself changes the ranking once', pill.join() === 'next,pts', pill.join());
 
   // the card: Rate is on it, and it steps through the list on one history entry
+  const y0 = await phone.evaluate(() => { document.querySelector('#trResults table').scrollIntoView({ block: 'start' }); return Math.round(scrollY); });
   await phone.evaluate(() => document.querySelector('#trResults tbody .player-name-btn').click());
   await tick();
   const c1 = await card(phone);
@@ -176,6 +180,11 @@ const tick = (ms = 250) => new Promise(r => setTimeout(r, ms));
   const c3 = await card(phone);
   chk('phone: Next steps to the next man in the list, in place', c2.name === p2.rows[1].name && c2.count === '2 of 20' && c3.name === p2.rows[2].name && c3.count === '3 of 20' && c3.overlays === 1 && c3.ov === c1.ov && c3.focus === 'pcardNext', JSON.stringify([c2.name, c3.name, c3.overlays, c1.ov, c3.ov, c3.focus]));
   chk('phone: the step bar stays where it is, inside the screen and clear of the card', c1.navTop === c2.navTop && c2.navTop === c3.navTop && c3.navBottom <= c3.vh && [c1, c2, c3].every(c => c.cardBottom <= c.navTop), JSON.stringify([c1.navTop, c2.navTop, c3.navTop, c3.cardBottom, c3.vh]));
+  const y1 = await phone.evaluate(() => Math.round(scrollY));
+  chk('phone: stepping leaves the list underneath where it was', y0 > 0 && y1 === y0, `${y0} then ${y1}`);
+  // a saved scouting view cannot name the projection ranking: it is kept as points, never as Rate
+  const snap = await phone.evaluate(() => { const was = transfersView.sort; transfersView.sort = 'next'; const s = scoutSnapshot('transfers').sort; transfersView.sort = was; return s; });
+  chk('phone: a view saved while ranked by Proj is kept as points', snap === 'pts', snap);
   await phone.evaluate(() => history.back());
   await tick(400);
   const gone = await phone.evaluate(() => ({ card: !!document.querySelector('#pcardOverlay'), view: state.view, hash: location.hash, list: !!document.querySelector('#trResults table'), ov: history.state?.ov ?? null }));
@@ -224,11 +233,16 @@ const tick = (ms = 250) => new Promise(r => setTimeout(r, ms));
     if (!link) return { link: false };
     link.click();
     const away = { view: state.view, mid: teamView.mid, on: teamView.showOpp, pref: localStorage.getItem(SHOW_OPP_KEY) };
+    // pressed on, then off, over there: neither press is this device's standing choice
+    document.querySelector('#showOpp').click();
+    const shown = teamView.showOpp;
+    document.querySelector('#showOpp').click();
+    const pressed = { shown, hidden: teamView.showOpp === false, pref: localStorage.getItem(SHOW_OPP_KEY) };
     // home by the manager picker (Back to mine and the search palette set the same field)
     teamView.mid = home; render();
-    return { link: true, away, mid: teamView.mid, on: teamView.showOpp, label: document.querySelector('#showOpp')?.textContent.trim() };
+    return { link: true, away, pressed, mid: teamView.mid, on: teamView.showOpp, label: document.querySelector('#showOpp')?.textContent.trim() };
   });
-  chk('Show opponent: another club\'s pitch starts without one, and home restores it', s3.link && s3.away.view === 'team' && s3.away.mid !== s3.mid && s3.away.on === false && s3.away.pref === '1' && s3.on === true && s3.label === 'Hide opponent', JSON.stringify(s3));
+  chk('Show opponent: another club\'s pitch starts without one, a press there is not remembered, and home restores it', s3.link && s3.away.view === 'team' && s3.away.mid !== s3.mid && s3.away.on === false && s3.away.pref === '1' && s3.pressed.shown && s3.pressed.hidden && s3.pressed.pref === '1' && s3.on === true && s3.label === 'Hide opponent', JSON.stringify(s3));
   await phone.evaluate(() => document.querySelector('#showOpp').click());
   await phone.reload({ waitUntil: 'networkidle2' });
   await loaded(phone);
@@ -276,9 +290,43 @@ const tick = (ms = 250) => new Promise(r => setTimeout(r, ms));
   const k3 = await card(lap);
   chk('laptop: the arrow keys step the card, on one history entry', k1.name === l0.rows[0].name && k2.name === l0.rows[1].name && k3.name === l0.rows[0].name && k3.overlays === 1 && k3.ov === k1.ov && k3.prevOff === true, JSON.stringify([k1.name, k2.name, k3.name, k1.ov, k3.ov]));
   chk('laptop: the step bar sits inside the screen, clear of the card', k1.navTop === k2.navTop && k2.navBottom <= k2.vh && k1.cardBottom <= k1.navTop && k2.cardBottom <= k2.navTop, JSON.stringify([k1.navTop, k2.navTop, k2.cardBottom, k2.vh]));
+  // Alt+Left and Cmd+Left are the browser's own Back: the card must not take them
+  const mods = await lap.evaluate(() => {
+    document.querySelector('#pcardNext').click();
+    const at = () => document.querySelector('#pcardOverlay .pcard-nav-count').textContent.trim();
+    const before = at();
+    const taken = ['altKey', 'metaKey', 'ctrlKey', 'shiftKey'].map(m => {
+      const e = new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true, [m]: true });
+      document.dispatchEvent(e);
+      return e.defaultPrevented;
+    });
+    const after = at();
+    document.querySelector('#pcardPrev').click();
+    return { before, after, taken };
+  });
+  chk('laptop: the browser\'s own Back keys are left alone', mods.before === '2 of 20' && mods.after === '2 of 20' && mods.taken.every(t => t === false), JSON.stringify(mods));
   await lap.evaluate(() => history.back());
   await tick(400);
   chk('laptop: Back shuts it in one press', await lap.evaluate(() => !document.querySelector('#pcardOverlay') && state.view === 'transfers' && (history.state?.ov ?? null) === null));
+  // My Team: stepping a card opened from the pitch must not move the page (the
+  // same men sit in the Next Six table further down, and it used to scroll there)
+  const pitchStay = await lap.evaluate(async () => {
+    state.view = 'team'; teamView.mid = state.managers[0].id; teamView.gw = 0; render();
+    window.scrollTo(0, 0);
+    const box = document.querySelector('.pitch');
+    const ids = [...new Set([...box.querySelectorAll('[data-pcard]')].map(x => +x.dataset.pcard))];
+    const below = ids.filter(id => [...document.querySelectorAll('.pool-table tbody [data-pcard]')].some(x => +x.dataset.pcard === id && !box.contains(x))).length;
+    box.querySelector('[data-pcard]').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    document.querySelector('#pcardNext').click();
+    document.querySelector('#pcardNext').click();
+    await new Promise(r => setTimeout(r, 300));
+    const out = { below, y: Math.round(scrollY), count: document.querySelector('#pcardOverlay .pcard-nav-count').textContent.trim(), pitchTop: Math.round(box.getBoundingClientRect().top) };
+    document.querySelector('#pcardClose').click();
+    state.view = 'transfers'; render();
+    return out;
+  });
+  await tick(300);
+  chk('laptop: stepping a card from the pitch leaves My Team where it was', pitchStay.below > 0 && pitchStay.y === 0 && /^3 of /.test(pitchStay.count) && pitchStay.pitchTop > 0 && pitchStay.pitchTop < 900, JSON.stringify(pitchStay));
   // a card opened from the search palette has no list to step through
   const lone = await lap.evaluate(() => {
     showPlayerCard(+document.querySelector('#trResults tbody .player-name-btn').dataset.pcard);

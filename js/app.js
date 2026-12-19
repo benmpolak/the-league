@@ -8455,7 +8455,9 @@ function scoutSnapshot(surface) {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     name: 'view',
     cols: visibleColKeys(seasonHasStats()),
-    sort: src.sort,
+    // the Trough's projection ranking is not a column a view can name, and
+    // saved as itself it came back as Rate (Fable check, 19 Dec 2026)
+    sort: src.sort === 'next' ? 'pts' : src.sort,
     pos: src.pos,
     team: surface === 'draft' ? src.team : src.club,
     scope: surface === 'draft' ? 'free' : src.scope,
@@ -9720,7 +9722,10 @@ function bindTeam() {
   const so = $('#showOpp');
   if (so) so.onclick = () => {
     teamView.showOpp = !teamView.showOpp;
-    try { localStorage.setItem(SHOW_OPP_KEY, teamView.showOpp ? '1' : '0'); } catch { /* storage-less: it lasts the visit */ }
+    // remembered for your own club only: a press on another club's pitch is for that look
+    if (teamView.mid === ((whoami && whoami !== -1) ? whoami : state.managers[0].id)) {
+      try { localStorage.setItem(SHOW_OPP_KEY, teamView.showOpp ? '1' : '0'); } catch { /* storage-less: it lasts the visit */ }
+    }
     render();
   };
   // --- stadium naming ---
@@ -16742,9 +16747,11 @@ function bindSettings() {
 /* ---------------- player stats card ---------------- */
 /* What a man is worth in the round a deal for him would land in (Ian, 18 Dec
    2026: "I need a one weeker ideally a mid"). The match predictor's own
-   reading of one man for one round (xiProjection): his points a game, times
-   his chance of getting on, times his club's fixtures that week. So a banned
-   or injured man projects nothing, and a fringe man less than a regular. Not
+   reading of one man (xiProjection): his points a game, times his chance of
+   getting on. Then times his club's fixtures that week, as P1 counts them: a
+   blank is nought and a double is double (the predictor itself counts a
+   double once). So a banned or injured man projects nothing, and a fringe man
+   less than a regular. Not
    projPts(p, 1): that ignores selection, and mid-round it reads the round in
    play, where a man whose club has already kicked off projects nought. Every
    fixture of the round counts, played or not: the demo and the sandbox sit at
@@ -16877,8 +16884,10 @@ ${state.phase === 'season' && seasonHasStats() && GAMEWEEKS[transferGw()] ? `
   document.body.appendChild(ov);
   if (!stepping) pushOvState(); // phone back button closes the card, not the site
   if (stepping) {
-    // keep the list underneath in step, so shutting the card lands on the man last read
-    document.querySelector(`.pool-table tbody [data-pcard="${pid}"]`)?.closest('tr')?.scrollIntoView({ block: 'center' });
+    // The page underneath stays where it was. Scrolling it to the man being
+    // read took My Team off its pitch whenever he was also in a table further
+    // down, and a phone puts the page back on close anyway (Fable check,
+    // 19 Dec 2026).
     const f = opts.focus && ov.querySelector(`#${opts.focus}`);
     (f && !f.disabled ? f : ov.querySelector('#pcardClose'))?.focus({ preventScroll: true });
   }
@@ -16969,6 +16978,8 @@ document.addEventListener('click', e => {
 // left and right arrows step the card on a laptop, as its two buttons do
 document.addEventListener('keydown', e => {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  // Alt+Left and Cmd+Left are the browser's own Back: never ours to take
+  if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
   const ov = document.getElementById('pcardOverlay');
   if (!ov || ov !== [...document.querySelectorAll('.overlay')].at(-1)) return;
   if (e.target.closest?.('input, textarea, select')) return;
