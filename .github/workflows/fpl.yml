@@ -60,7 +60,20 @@ jobs:
           git add js/data.js data/data.json data/stats.json data/fixtures.json data/teamnews.json data/predictions.json
           if ! git diff --cached --quiet; then
             git commit -m 'data: FPL refresh'
-            git push
+            # Another job (the pods, the line-ups, a merge) can land on main
+            # between this run's checkout and its push, and the push is then
+            # refused (18 Dec 2026, 19:30: lost to the pods by seconds). Put
+            # this commit on top of theirs and try again. Never a force push,
+            # and a real conflict still fails the run with main untouched.
+            for attempt in 1 2 3 4 5; do
+              if git push origin "HEAD:$GITHUB_REF_NAME"; then exit 0; fi
+              echo "push $attempt failed, catching up with $GITHUB_REF_NAME"
+              sleep $((attempt * 2))
+              git fetch origin "$GITHUB_REF_NAME" || continue
+              git rebase FETCH_HEAD
+            done
+            echo '::error::could not push the refresh after five attempts'
+            exit 1
           fi
       # 12-13 Sep: a "Deploy site to Pages" run sat in `waiting` on the
       # github-pages environment for 18 hours (no reviewers, no wait timer —

@@ -2124,3 +2124,34 @@ body:has(.basket-bar) #toast { bottom: 84px; }
   body:has(.basket-bar) #toast { bottom: calc(136px + env(safe-area-inset-bottom)); }
 }
 .bk-btn { white-space: nowrap; }
+
+/* The Trough on a phone carries this season on the row (usage counter, 30 Nov
+   to 18 Dec 2026): his points, and under them his projection for the round
+   the deal lands in. One column, two numbers, and its heading ranks by
+   either. Laptops have columns for all of this. */
+#trResults td .pxp { display: block; margin-top: 2px; font-size: 11px; font-weight: 400; line-height: 1.2; color: var(--muted); }
+#trResults td .pxp.on { color: var(--text); font-weight: 700; }
+/* narrow enough for the 50px the column has: a wider label pushed both
+   numbers hard against the Sign column */
+#trResults th .th-proj {
+  display: block; width: max-content; margin: 4px 0 0 auto; padding: 2px 5px; border-radius: 999px;
+  border: 1px solid var(--line); background: none; cursor: pointer;
+  font: inherit; font-size: 10px; line-height: 1.3; letter-spacing: .2px; text-transform: uppercase; color: var(--muted);
+}
+#trResults th .th-proj.on { color: var(--accent); border-color: var(--accent-dim); }
+/* Previous and next on the player card. The bar is pinned to the foot of the
+   screen so it does not move as cards of different heights come and go, and
+   the card gives up the room for it. */
+.overlay.has-nav { padding-bottom: 84px; }
+.overlay.has-nav > .card { max-height: calc(100vh - 108px); max-height: calc(100dvh - 108px); }
+.pcard-nav {
+  position: fixed; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px;
+  width: min(480px, calc(100vw - 24px)); padding: 6px; border-radius: 12px;
+  background: var(--card); border: 1px solid var(--line); box-shadow: 0 8px 22px rgba(0,0,0,.5);
+}
+/* touch-action: quick taps on Next must step, not double-tap zoom, on an iPhone */
+.pcard-nav .btn { min-height: 42px; min-width: 0; display: flex; align-items: center; gap: 6px; touch-action: manipulation; }
+.pcard-nav .btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pcard-nav #pcardNext { justify-content: flex-end; }
+.pcard-nav-count { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
