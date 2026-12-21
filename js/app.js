@@ -266,10 +266,14 @@ function pairingsFor(i) {
 }
 
 /* ---------------- state ---------------- */
+const SYNC_OFF = new URLSearchParams(location.search).has('nosync');
+const PRIVATE_LISTS = ['claims', 'windowClaims', 'autolists', 'watchlists'];
+function clearPrivateLists(target) {
+  for (const key of PRIVATE_LISTS) target[key] = {};
+}
 let state = load() || freshState();
 
 /* ---------------- multiplayer (Firebase sync) ---------------- */
-const SYNC_OFF = new URLSearchParams(location.search).has('nosync');
 const WHO_KEY = `${LS_NS}-whoami`;
 const SPECT_KEY = `${LS_NS}-spectate`;
 /* "Since you were last here". The complaint relayed on 27 Nov ("hard to keep
@@ -379,7 +383,7 @@ const isCommissioner = () => netOn() ? membership?.role === 'commissioner' : who
 // replace-style editors are serialised so rapid phone taps land in order and
 // the last complete list/XI cannot be overtaken by an earlier request.
 const _actPending = new Set();
-const _serialActions = new Set(['claimSet', 'lineupSave', 'benchOrder', 'autolistSet', 'watchlistSet']);
+const _serialActions = new Set(['claimSet', 'windowClaimSet', 'lineupSave', 'benchOrder', 'autolistSet', 'watchlistSet']);
 const _actTails = new Map();
 // A fault on the league's side used to reach the screen as the bare word
 // "internal" (Wilko, 21 Oct 2026, dropping Dalot; panel review 29 Nov). The
@@ -408,14 +412,17 @@ function serverAct(action, data = {}) {
   // with no network must never be told "Claim lodged" (Lee, 8 Sept 2026:
   // thirteen claims and a reorder, not one request left the machine).
   if (navigator.onLine === false) return refuse('You’re offline — nothing will save until you reconnect.');
+  // Window list errors belong to the latest edit in that session only.
   const dispatch = () => window.WCSync.call(action, data)
-    .catch(e => { toast(serverErrorText(e)); throw e; });
+    .catch(e => { if (action !== 'windowClaimSet') toast(serverErrorText(e)); throw e; });
   if (_serialActions.has(action)) {
     const previous = _actTails.get(action) || Promise.resolve();
     // A second phone edit may be waiting behind a slow first one. Never
     // dispatch that queued write under a different manager's credentials.
-    const uid = authUser?.uid, actor = whoami;
+    const uid = authUser?.uid, actor = whoami, session = windowClaimSession;
     const current = previous.catch(() => {}).then(() => {
+      if (action === 'windowClaimSet' && (session !== windowClaimSession || !netOn())) throw new Error('Session changed.');
+      if (action === 'windowClaimSet' && navigator.onLine === false) throw new Error('You’re offline. Reconnect and try again.');
       if (uid !== authUser?.uid || actor !== whoami) return refuse('Account changed. Check your team and try again.');
       return dispatch();
     });
@@ -522,6 +529,7 @@ function applySharedSnapshot(data) {
   if (!data) {
     pendingLineups.clear();
     confirmedLineups.clear();
+    clearPrivateSession();
     cloudHasData = false;
     // cloud league is empty. Only the commissioner's device may repopulate it;
     // everyone else treats empty cloud as the truth (so a deliberate reset sticks).
@@ -617,7 +625,7 @@ function applySharedSnapshot(data) {
     // that lodges a window list at private/{uid}/windowClaims. Without this the
     // public snapshot — which by design carries no window lists at all — kept
     // overwriting a lodged list with nothing, and it vanished off the screen.
-    if (netOn() && (k === 'claims' || k === 'autolists' || k === 'watchlists' || k === 'windowClaims')) continue;
+    if (netOn() && PRIVATE_LISTS.includes(k)) continue;
     state[k] = data[k] !== undefined ? data[k] : defaults[k];
   }
   applySquadRules(state.settings);
@@ -659,6 +667,21 @@ window.onSyncReadError = () => { if (document.getElementById('whoOverlay')) rend
 let _pendingPrivate;
 let privateClaimsOwner = null, claimsEchoAt = 0, claimsAwaitingAt = 0;
 const pendingClaims = new Map();
+const pendingWindowClaims = new Map(), windowWrites = new Set();
+let windowClaimSession = 0, windowEcho = null;
+const claimOrderKey = list => JSON.stringify(toArr(list).map(c => [c.in, c.out]));
+function clearPrivateSession() {
+  windowClaimSession++;
+  pendingWindowClaims.clear();
+  windowWrites.clear();
+  windowEcho = null;
+  _pendingPrivate = undefined;
+  privateClaimsOwner = null;
+  claimsEchoAt = claimsAwaitingAt = 0;
+  pendingClaims.clear();
+  if (netOn()) clearPrivateLists(state);
+  if (!SYNC_OFF && demoBackup) clearPrivateLists(demoBackup);
+}
 function applyPrivateNode(node) {
   const mid = membership?.managerId;
   if (mid == null) return;
@@ -679,7 +702,17 @@ function applyPrivateNode(node) {
   }
   // the window list rides the same private node, and is read back the same way:
   // wholesale, so nobody else's blind list can linger on this device
-  state.windowClaims = { [mid]: toArr(node?.windowClaims) };
+  // Window writes return {ok:true} without a timestamp. Between a receipt
+  // and its private echo, ignore only superseded orders we already know.
+  // A different order from another device is still authoritative.
+  const list = toArr(node?.windowClaims), key = claimOrderKey(list);
+  for (const write of windowWrites) {
+    if (write.mid === mid && write.key === key) write.echoed = true;
+  }
+  if (!windowEcho?.older.has(key) || windowEcho.key === key || !Engine.windowInfo(state).open) {
+    windowEcho = null;
+    state.windowClaims = { [mid]: list };
+  }
   save(); render();
 }
 window.onPrivateSnapshot = node => {
@@ -689,6 +722,7 @@ window.onPrivateSnapshot = node => {
 };
 window.onMembershipSnapshot = m => {
   const previous = whoami;
+  if (membership && membership.managerId !== m?.managerId) clearPrivateSession();
   membership = m || null;
   membershipResolved = true;
   syncIdentity();
@@ -713,11 +747,7 @@ window.onAuthChanged = u => {
   // account switch must never flash or retain the old club either.
   membership = null;
   membershipResolved = !u;
-  _pendingPrivate = undefined;
-  privateClaimsOwner = null;
-  claimsEchoAt = claimsAwaitingAt = 0;
-  pendingClaims.clear();
-  if (netOn()) state.claims = {};
+  clearPrivateSession();
   syncIdentity();
   render();
 };
@@ -792,7 +822,11 @@ function save() {
   // stats and fixtures re-fetch from the feed on load — persisting them would
   // balloon every save to multiple MB by spring and jank older phones
   try {
-    localStorage.setItem(LS_KEY, JSON.stringify({ ...state, matchStats: {}, fixtures: [], liveStats: null }));
+    // A shared browser can change manager before the next private snapshot.
+    // The offline game has no server copy, so it keeps its own lists.
+    const cached = { ...state, matchStats: {}, fixtures: [], liveStats: null };
+    if (!SYNC_OFF) clearPrivateLists(cached);
+    localStorage.setItem(LS_KEY, JSON.stringify(cached));
   } catch (e) { console.warn('[save]', e); }
 }
 // last season's FPL points (falls back to price until the new season's data rolls in)
@@ -1004,9 +1038,10 @@ function load() {
   try {
     const s = JSON.parse(localStorage.getItem(LS_KEY));
     if (s && !s.lineups) { s.lineups = {}; s.transfers = []; } // migrate pre-lineup saves
-    if (s && !s.claims) s.claims = {};
-    if (s && !s.autolists) s.autolists = {};
-    if (s && !s.watchlists) s.watchlists = {};
+    if (s) {
+      if (!SYNC_OFF) clearPrivateLists(s);
+      else for (const key of PRIVATE_LISTS) s[key] ||= {};
+    }
     if (s && !s.trades) s.trades = [];
     if (s && s.pins) delete s.pins; // PINs retired — real sign-in now
     if (s && !s.covenants) s.covenants = [];
@@ -1019,7 +1054,6 @@ function load() {
     if (s && !s.shirtNums) s.shirtNums = {};
     if (s && s.draftPool === undefined) s.draftPool = null;
     if (s && s.windowDraft === undefined) s.windowDraft = null;
-    if (s && s.windowClaims === undefined) s.windowClaims = {};
     if (s && !s.tradeBlock) s.tradeBlock = {};
     if (s && !s.heckles) s.heckles = {};
     if (s && !s.pressers) s.pressers = {};
@@ -1112,7 +1146,14 @@ const photoImg = p => `<img class="headshot" loading="lazy" data-pcard="${p.id}"
 }
 document.addEventListener('error', e => {
   const img = e.target;
-  if (!img || img.tagName !== 'IMG' || !(img.classList.contains('headshot') || img.classList.contains('pcard-photo'))) return;
+  if (!img || img.tagName !== 'IMG') return;
+  // A failed crest or final photo fallback mustn't spell out the club
+  // twice over its own controls. The row already names both in text.
+  if ((img.classList.contains('flag') || img.dataset.fbk === '2') && img.closest('#trResults')) {
+    img.hidden = true;
+    return;
+  }
+  if (!(img.classList.contains('headshot') || img.classList.contains('pcard-photo'))) return;
   // the day the probe above flips to premierleague26, a man not yet shot for
   // it must keep this season's photo, not drop to the legacy library's
   // years-old one (Ben, photo mop-up 29 Nov 2026: 630 of 675 have a 25
@@ -2766,7 +2807,7 @@ const gwClearAt = g => { const k = gwKicks(g); return k ? nextSlotAt(k.last) : n
 // earlier, at settlement — planning starts before the paperwork.
 function leagueGwIndex() {
   let g = currentGwIndex();
-  while (g < REGULAR_GWS - 1 && gwStatus(g) === 'final'
+  while (g < GAMEWEEKS.length - 1 && gwStatus(g) === 'final'
     && gwClearAt(g) != null && lastWaiverRun() >= gwClearAt(g)) g++;
   return g;
 }
@@ -2866,7 +2907,7 @@ function troughWindow() {
 }
 // the waiver clock, spoken plainly with a countdown (Toby via Committee,
 // 9 Aug: the times move with the fixtures, so the app must do the tracking)
-function waiverClockLine() {
+function waiverClockLine(compact = false) {
   const tw = troughWindow();
   const t = Date.now();
   const fmtIn = ms => {
@@ -2892,10 +2933,10 @@ function waiverClockLine() {
     if (k && k.first - 90 * 60000 > t) { shut = k.first - 90 * 60000; break; }
   }
   const events = [];
-  if (run) events.push([run, `waivers process in <b>${fmtIn(run - t)}</b> (${fmtWhen(run)})${skipped ? ` — the Chairman skipped ${fmtWhen(scheduled)}'s run` : ''}`]);
-  if (shut != null) events.push([shut, `Trough shuts in <b>${fmtIn(shut - t)}</b> (${fmtWhen(shut)})`]);
+  if (run) events.push([run, `${compact ? 'waivers' : 'waivers process'} in <b>${fmtIn(run - t)}</b> (${fmtWhen(run)})${skipped ? ` — the Chairman skipped ${fmtWhen(scheduled)}'s run` : ''}`]);
+  if (shut != null) events.push([shut, `${compact ? 'shuts' : 'Trough shuts'} in <b>${fmtIn(shut - t)}</b> (${fmtWhen(shut)})`]);
   events.sort((a, b) => a[0] - b[0]);
-  return events.length ? `Trough open — ${events.map(e => e[1]).join(' &middot; ')}.` : 'Trough open.';
+  return events.length ? `${compact ? 'Open' : 'Trough open'} — ${events.map(e => e[1]).join(' &middot; ')}.` : 'Trough open.';
 }
 /* Live-match fast lane (Ben, 9 Aug: "shame it's not instant"): CI pushes the
  * live gameweek's stats into public/liveStats roughly every minute during
@@ -3057,7 +3098,8 @@ function windowSlots() {
 }
 const windowPickNos = mid => windowSlots().map((m, i) => (m === mid ? i + 1 : 0)).filter(Boolean);
 const windowWaiverDone = () => { const w = Engine.windowInfo(state); return !w.open || (!!w.at && Date.now() >= w.at); };
-const myWindowClaims = mid => toArr(state.windowClaims?.[mid]);
+const myWindowClaims = mid => (netOn() && pendingWindowClaims.get(mid)?.list) || toArr(state.windowClaims?.[mid]);
+const windowListLoading = mid => netOn() && mid === whoami && privateClaimsOwner !== mid;
 /* Why a lodged window line can no longer land — the SAME four questions the
    desk asks in windowClaimSet, in the same order, so this can never call a
    line dead that the server would take (or alive that it would refuse).
@@ -3084,7 +3126,7 @@ function deadWindowClaim(c, mid) {
     return `${out ? out.name : 'the man you were dropping'} is no longer in your squad — pick someone else to make way`;
   }
   if (!squadShapeOk([...squad.filter(x => x.id !== c.out), p])) {
-    return `${p.name} for ${out ? out.name : 'that drop'} would leave an illegal squad`;
+    return `${p.name} for ${out ? out.name : 'that drop'} would leave an illegal squad — ${shapeWhy([...squad.filter(x => x.id !== c.out), p])}`;
   }
   return '';
 }
@@ -3105,11 +3147,74 @@ function deadClaim(c, mid) {
     return `${out ? out.name : 'the man you were dropping'} is no longer in your squad — pick someone else to make way`;
   }
   if (!squadShapeOk([...squad.filter(x => x.id !== c.out), p])) {
-    return `${p.name} for ${out ? out.name : 'that drop'} would leave an illegal squad`;
+    return `${p.name} for ${out ? out.name : 'that drop'} would leave an illegal squad — ${shapeWhy([...squad.filter(x => x.id !== c.out), p])}`;
   }
   return '';
 }
-function setWindowClaims(mid, arr) {
+// A title alone is invisible on a phone. If the target is still eligible,
+// offer a legal replacement for the drop without losing priority.
+function claimRepair(mid, list, k, isWindow) {
+  const claim = list[k];
+  const check = isWindow ? deadWindowClaim : deadClaim;
+  const why = check(claim, mid);
+  if (!why) return '';
+  const choices = squadAt(mid, transferGw()).filter(p =>
+    !list.some(c => c.in === claim.in && c.out === p.id) && !check({ in: claim.in, out: p.id }, mid));
+  return `<div class="claim-reason">
+    <span>${esc(why)}.</span>
+    ${choices.length ? `<div class="claim-repair">
+      <select aria-label="Change drop for claim ${k + 1}">
+        <option value="">Change drop…</option>
+        ${choices.map(p => `<option value="${p.id}">${p.pos} · ${esc(p.name)} (${esc(p.club)})</option>`).join('')}
+      </select>
+      <button type="button" class="btn small" data-fix-drop="${k}" disabled>Save</button>
+    </div>` : ''}
+  </div>`;
+}
+function bindClaimRepairs(mid) {
+  const isWindow = transfersView.tab === 'window';
+  const check = isWindow ? deadWindowClaim : deadClaim;
+  document.querySelectorAll('[data-fix-drop]').forEach(btn => {
+    const select = btn.previousElementSibling;
+    select.onchange = () => { btn.disabled = !select.value; };
+    btn.onclick = async () => {
+      if (!btn.isConnected || !select.value || !actGuard(mid, 'waiver claims')) return;
+      const list = [...(isWindow ? myWindowClaims(mid) : myClaims(mid))];
+      const k = +btn.dataset.fixDrop, row = list[k];
+      if (!row || !check(row, mid)) { render(); return; }
+      const out = +select.value;
+      if (list.some(c => c.in === row.in && c.out === out)) { toast('That line is already on your list.'); return; }
+      list[k] = { in: row.in, out };
+      const why = check(list[k], mid);
+      if (why) { render(); toast(why); return; }
+      // Both desks refuse the whole list if one line is invalid. The normal
+      // clean-up still applies, but don't surprise someone fixing several.
+      const other = list.filter(c => check(c, mid)).length;
+      if (other) {
+        const yes = await confirmSheet({
+          title: 'Change this drop?',
+          body: `<p>Saving removes ${other} other invalid request${other === 1 ? '' : 's'} from this list. The remaining requests keep their order.</p>`,
+          yes: 'Save changes',
+        });
+        if (!yes) return;
+        if (!btn.isConnected || select.value !== String(out) || check(list[k], mid)) {
+          toast('Your list changed. Check it and try again.'); return;
+        }
+      }
+      if (isWindow) {
+        if (windowWaiverDone()) { toast('The window list has closed.'); return; }
+        setWindowClaims(mid, list);
+      } else {
+        // Use the same single checked write as a reorder, including any
+        // carried requests. Its saved ticks only appear on confirmation.
+        setClaims(mid, list);
+      }
+    };
+  });
+}
+async function setWindowClaims(mid, arr) {
+  if (!actGuard(mid, 'window list')) return;
+  if (windowListLoading(mid)) { toast('Wait for the league to load your window list.'); return; }
   // codes ride along so a lodged list survives a feed id shift (Desk §3b)
   arr = toArr(arr).map(c => ({ ...c, inCode: PLAYER_BY_ID[c.in]?.code ?? null, outCode: PLAYER_BY_ID[c.out]?.code ?? null }));
   /* One dead line must not hold the whole list hostage (Toby, 2 Sept 2026,
@@ -3124,24 +3229,52 @@ function setWindowClaims(mid, arr) {
      lock the list — and SAY SO, by name and by reason. Quietly editing a man's
      list would be the worse fault of the two. */
   const dead = arr.map(c => ({ c, why: deadWindowClaim(c, mid) })).filter(x => x.why);
-  if (dead.length) {
-    arr = arr.filter(c => !dead.some(d => d.c === c));
-    toast(dead.length === 1
-      ? `Dropped a line that can no longer land — ${dead[0].why}.`
-      : `Dropped ${dead.length} lines that can no longer land — ${dead[0].why}, and ${dead.length - 1} more.`);
+  if (dead.length) arr = arr.filter(c => !dead.some(d => d.c === c));
+  const dropped = dead.length ? ` Removed ${dead.length} invalid request${dead.length === 1 ? '' : 's'} — ${dead[0].why}.` : '';
+  const receipt = () => toast((arr.length ? `Window list saved. ${arr.length} lodged.` : 'Window list withdrawn.') + dropped, dropped ? 6000 : 3000);
+  if (!netOn()) {
+    (state.windowClaims ||= {})[mid] = arr;
+    save(); render(); receipt();
+    return;
   }
-  const before = myWindowClaims(mid);
-  (state.windowClaims = state.windowClaims || {})[mid] = arr;
-  save(); render();
-  // The desk checks every line — in the pen, unowned, yours to drop, and the
-  // squad still legal after the swap — and refuses the WHOLE list if one is
-  // doomed. serverAct already reads the reason out; what was missing was the
-  // roll-back, so a refused list sat on screen looking lodged and then did
-  // nothing on Thursday morning. Put the old list back instead.
-  if (netOn()) {
-    serverAct('windowClaimSet', { claims: arr, ...(mid !== whoami && { asManager: mid }) })
-      .catch(() => { (state.windowClaims = state.windowClaims || {})[mid] = before; save(); render(); });
+  // Ben, 19 Dec: the window must never announce a save that didn't land.
+  // Preview the whole list in memory. Each accepted edit becomes the rollback
+  // point if the next reorder, addition or withdrawal fails.
+  const edit = { mid, list: arr, key: claimOrderKey(arr) }, session = windowClaimSession;
+  windowWrites.add(edit);
+  pendingWindowClaims.set(mid, edit);
+  render();
+  toast('Saving your window list…');
+  let failure = '';
+  try {
+    const result = await serverAct('windowClaimSet', { claims: arr, ...(mid !== whoami && { asManager: mid }) });
+    if (result?.ok !== true) failure = 'The league did not confirm the save. Refresh and check your window list.';
+  } catch (err) {
+    failure = serverErrorText(err);
   }
+  windowWrites.delete(edit);
+  if (session !== windowClaimSession) return;
+  const latest = pendingWindowClaims.get(mid) === edit;
+  if (latest) pendingWindowClaims.delete(mid);
+  if (!netOn()) return;
+  const prior = claimOrderKey(state.windowClaims?.[mid]);
+  // The socket may have seen our edit AND a newer edit from a second
+  // device before the first HTTPS response returned. Keep the newer order.
+  const superseded = edit.echoed && prior !== edit.key;
+  if (!failure && !superseded) {
+    if (mid === whoami && prior !== edit.key) {
+      const older = windowEcho?.older || new Set();
+      older.add(prior);
+      windowEcho = { key: edit.key, older };
+    }
+    (state.windowClaims ||= {})[mid] = arr;
+    save();
+  }
+  if (!latest) return;
+  render();
+  if (failure) toast(`Window change unconfirmed. ${failure}`, 6000);
+  else if (superseded) toast('Your window list changed again. Check the latest order.', 6000);
+  else receipt();
 }
 // Run it. Normally the Thursday run does this on the server, which is the only
 // place that can see everybody's blind list; the Chairman keeps a manual
@@ -3717,10 +3850,20 @@ function autoPick(force = false) {
     .sort((a, b) => rating(b) - rating(a))[0];
   if (best) makePick(best.id, force);
 }
+/* The phone no longer keeps a signed-in manager's private lists, and both of
+   these send the WHOLE list. A tap before the league's copy lands would
+   replace a full list with one name, so it waits, as claims do. */
+function privateListLoading(mid) {
+  if (!netOn() || mid !== whoami || privateClaimsOwner === mid) return false;
+  toast('Still loading your list. Try again in a moment.');
+  return true;
+}
 function setAutolist(mid, arr) {
+  if (privateListLoading(mid)) return false;
   state.autolists[mid] = arr;
   if (netOn()) serverAct('autolistSet', { pids: arr }).catch(() => {});
   save(); render();
+  return true;
 }
 /* The Trough watchlist (Marc, 20 Aug). Deliberately NOT the autopick list: the
    autolist is an instruction — if your clock dies, take this man — whereas a
@@ -3740,6 +3883,7 @@ const watchBtnHtml = (mid, pid) => {
 };
 const isWatched = (mid, pid) => watchIds(mid).includes(pid);
 function toggleWatch(mid, pid) {
+  if (privateListLoading(mid)) return null;
   const cur = watchIds(mid);
   const next = cur.includes(pid) ? cur.filter(x => x !== pid) : [...cur, pid];
   state.watchlists = { ...state.watchlists, [mid]: next };
@@ -4233,8 +4377,8 @@ function subMarks(mid, gwIdx) {
 }
 // a live score with the certain-but-unawarded auto-subs alongside it. The bold
 // number is always the settlement number — the tail is what's coming.
-function liveScoreHtml(mid, gwIdx) {
-  const n = gwManagerPoints(mid, gwIdx);
+function liveScoreHtml(mid, gwIdx, bonus = 0) {
+  const n = gwManagerPoints(mid, gwIdx) + bonus;
   const add = pendingSubPoints(mid, gwIdx);
   if (!add) return `${n}`;
   return `${n} <span class="pend-pts" title="Auto-subs already certain — awarded at the final whistle of the last game">${add > 0 ? '+' : '&minus;'}${Math.abs(add)}</span>`;
@@ -4599,8 +4743,13 @@ function vidiLines(gwIdx) {
       if (n > 0) bits.push(`${icon} ${word(n)}`);
     }
     if (!bits.length) continue;
-    const fx = teamFixturesInGw(p.team, gwN).find(f => f.started) || teamFixturesInGw(p.team, gwN)[0] || null;
-    const live = !!(fx && fx.started && !fxOver(fx));
+    // Player events are totals for the round. As in the match centre,
+    // once a second fixture starts we cannot assign one of them a goal.
+    const fixtures = teamFixturesInGw(p.team, gwN);
+    const started = fixtures.filter(f => f.started);
+    const combined = started.length > 1;
+    const fx = combined ? null : started[0] || fixtures[0] || null;
+    const live = started.some(f => !fxOver(f));
     // his contribution to the round, not a delta: a derived tape has no
     // "since last time" to measure against, and the total is the truer number
     const pts = statPoints(p, s);
@@ -4616,9 +4765,11 @@ function vidiLines(gwIdx) {
     let score = '';
     if ((s.g || 0) > 0 && fx && fx.hs != null)
       score = ` — ${TEAM_BY_NAME[fx.home]?.short || fx.home} ${fx.hs}\u2013${fx.as} ${TEAM_BY_NAME[fx.away]?.short || fx.away}`;
-    const at = fx ? `${TEAM_BY_NAME[fx.home]?.short || fx.home} v ${TEAM_BY_NAME[fx.away]?.short || fx.away}` : `GW${gwN}`;
-    const sortKick = fx && fx.date ? Date.parse(fx.date) : 0;
-    const order = { at, live, sortKick, matchKey: String(fx?.id ?? p.team), playerName: p.name, playerId: p.id };
+    const at = combined ? `${p.club} · GW${gwN} combined`
+      : fx ? `${TEAM_BY_NAME[fx.home]?.short || fx.home} v ${TEAM_BY_NAME[fx.away]?.short || fx.away}` : `GW${gwN}`;
+    const sortKick = combined ? Math.max(...started.map(f => Date.parse(f.date) || 0))
+      : fx && fx.date ? Date.parse(fx.date) : 0;
+    const order = { at, live, sortKick, matchKey: combined ? `combined:${p.team}` : String(fx?.id ?? p.team), playerName: p.name, playerId: p.id };
     out.push({ key: `${gwN}:${p.id}`, ...order, pts,
       txt: `${bits.join(' \u00b7 ')} — ${p.name} (${p.club}) — ${who}${haul}${score}` });
     // the Lobus Klaxon: declarations are GONE (Marc, UAT night — "remove the
@@ -4854,7 +5005,7 @@ setInterval(() => {
   if (document.hidden) return;
   for (const id of ['wvClock', 'wvClock2']) {
     const el = document.getElementById(id);
-    if (el) el.innerHTML = waiverClockLine();
+    if (el) el.innerHTML = waiverClockLine(el.hasAttribute('data-compact'));
   }
 }, 30e3);
 /* Live wire truth + self-heal (GW1 night). Every 10s during a live match the
@@ -6188,7 +6339,7 @@ function renderPass() {
     case 'transfers': main.innerHTML = viewTransfers(); bindTransfers(); break;
     case 'cup': main.innerHTML = viewCup(); bindCup(); break;
     case 'table': main.innerHTML = viewTable(); bindTable(); break;
-    case 'data': main.innerHTML = viewData(); bindData(); break;
+    case 'data': renderDataRoom(main); break;
     case 'fixtures': main.innerHTML = viewFixtures(); bindFixtures(); break;
     case 'media': main.innerHTML = viewMedia(); bindMedia(); break;
     case 'rules': main.innerHTML = viewRules(); break;
@@ -8146,7 +8297,14 @@ const DEFAULT_COL_KEYS = live => live
 // the fixture lives IN the player cell on phones (.pfx / player-mobile-meta),
 // so the lone decision-number column returns — nothing to drag sideways for
 // (Ben, GW1 eve), and P11c's 320px pin holds
-const MOBILE_COL_KEYS = () => ['rate'];
+// ...and once the season has numbers, the Trough's lone column on a phone is
+// the one the list is ranked by. It opened in points order and printed Rate,
+// which is three parts last season, so the order read as random and every
+// card had to be opened to see this year (usage counter, 30 Nov to 18 Dec
+// 2026: 1,033 cards opened from the Trough). Rate is on the card now, and is
+// still a column in Scouting tools. Ben, 19 Dec: the same default for
+// Player Explorer. Keep the Draft Console and explicit columns unchanged.
+const MOBILE_COL_KEYS = live => live && ['transfers', 'data'].includes(state.view) ? ['pts'] : ['rate'];
 // V2 deliberately retires the old, sprawling defaults once. Managers can
 // still add anything back; a clean first render now fits (Ben, 5 Aug).
 const COL_PREFS_KEY = `${LS_NS}-cols-v2`;
@@ -8424,7 +8582,7 @@ function scoutViewHtml(surface, filters = '', filtersOn = 0) {
   const active = scoutActiveView[surface] || '';
   window._scoutToolsOpen = window._scoutToolsOpen || {};
   return `<details class="scout-tools" data-scout-tools="${surface}" ${window._scoutToolsOpen[surface] ? 'open' : ''}>
-    <summary class="btn ghost small">Scouting tools${filtersOn ? ` <span class="tag" title="${filtersOn} filter${filtersOn === 1 ? '' : 's'} in use in here">${filtersOn} on</span>` : ''} <span aria-hidden="true">&#9881;</span></summary>
+    <summary class="btn ghost small"><span>Scouting tools</span>${filtersOn ? ` <span class="tag" title="${filtersOn} filter${filtersOn === 1 ? '' : 's'} in use in here">${filtersOn} on</span>` : ''} <span aria-hidden="true">&#9881;</span></summary>
     <div class="scout-tools-panel">
       ${filters ? `<div class="scout-filters"><span class="scout-title">Filters</span>${filters}</div>` : ''}
       <div class="scout-desk">
@@ -8448,7 +8606,9 @@ function scoutSnapshot(surface) {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     name: 'view',
     cols: visibleColKeys(seasonHasStats()),
-    sort: src.sort,
+    // the Trough's projection ranking is not a column a view can name, and
+    // saved as itself it came back as Rate (Fable check, 19 Dec 2026)
+    sort: src.sort === 'next' ? 'pts' : src.sort,
     pos: src.pos,
     team: surface === 'draft' ? src.team : src.club,
     scope: surface === 'draft' ? 'free' : src.scope,
@@ -8984,9 +9144,8 @@ function bindPoolTable() {
     if (!whoami || whoami === -1) { toast('Sign in (top right) to build your autopick list'); return; }
     const pid = +b.dataset.auto;
     const list = toArr(state.autolists?.[whoami]);
-    if (list.includes(pid)) { setAutolist(whoami, list.filter(x => x !== pid)); toast(`${PLAYER_BY_ID[pid].name} off the list.`); return; }
-    setAutolist(whoami, [...list, pid]);
-    toast(`${PLAYER_BY_ID[pid].name} added to your autopick list`);
+    if (list.includes(pid)) { if (setAutolist(whoami, list.filter(x => x !== pid))) toast(`${PLAYER_BY_ID[pid].name} off the list.`); return; }
+    if (setAutolist(whoami, [...list, pid])) toast(`${PLAYER_BY_ID[pid].name} added to your autopick list`);
   });
   document.querySelectorAll('[data-autodel]').forEach(b => b.onclick = () => {
     const arr = [...toArr(state.autolists?.[whoami])]; arr.splice(+b.dataset.autodel, 1); setAutolist(whoami, arr);
@@ -9369,10 +9528,21 @@ function viewDraftRecap() {
 }
 
 /* ----- my team (lineups + transfers) ----- */
-let teamView = { mid: null, gw: null, transferOut: null, pitchSel: null, showOpp: false };
+/* "Show opponent" is remembered on this device (usage counter, 30 Nov to
+   18 Dec 2026: five managers pressed it 137 times, because every visit began
+   with it off). Looking in on another club's pitch still starts without one. */
+const SHOW_OPP_KEY = `${LS_NS}-show-opp`;
+const showOppPref = () => { try { return localStorage.getItem(SHOW_OPP_KEY) === '1'; } catch { return false; } };
+let teamView = { mid: null, gw: null, transferOut: null, pitchSel: null, showOpp: showOppPref() };
 
 function viewTeam() {
   if (teamView.mid == null) teamView.mid = (whoami && whoami !== -1) ? whoami : state.managers[0].id;
+  // home again after looking in on another club's pitch (bindPitchLinks), by
+  // whichever door: Show opponent goes back to what this device remembers
+  if (teamView.lookIn && teamView.mid === ((whoami && whoami !== -1) ? whoami : state.managers[0].id)) {
+    teamView.lookIn = false;
+    teamView.showOpp = showOppPref();
+  }
   // default to the next UNSETTLED gameweek — after a round goes final (real
   // Tuesday or Simulation Chamber), "current" means next week's team sheet
   // (Wilko, UAT night: "it's still defaulting to gameweek 1")
@@ -9403,11 +9573,12 @@ function viewTeam() {
 
   const notMine = netOn() && whoami && whoami !== -1 && mid !== whoami;
   const editable = !locked && canActFor(mid);
+  const tie = fixtureFor(mid, gw);
   return `
   ${notMine ? `<div class="card" style="margin-bottom:12px;border-color:var(--accent)"><p style="font-size:13px">&#128065;&#65039; You're looking at <b>${esc(teamName(mid))}</b> — ${esc(managerName(mid))}'s team${isCommissioner() ? '. Commissioner changes require confirmation.' : '. Look, don\'t touch.'} <button class="btn small" id="backToMine" style="margin-left:8px">Back to my team</button></p></div>` : ''}
-  <div class="team-controls card">
+  <div class="team-controls card tm-controls">
     <select id="teamMgr" aria-label="Manager">${state.managers.map(m => `<option value="${m.id}" ${m.id === mid ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
-    <select id="teamGw" aria-label="Gameweek">${GAMEWEEKS.map((g, i) => `<option value="${i}" ${i === gw ? 'selected' : ''}>GW${g.n} — ${g.label}${i === curLabel ? ' (current)' : ''}${gwStatus(i) === 'final' ? ' ✓' : ''}</option>`).join('')}</select>
+    <select id="teamGw" aria-label="Gameweek">${GAMEWEEKS.map((g, i) => `<option value="${i}" ${i === gw ? 'selected' : ''}>GW${g.n}${g.label === `Gameweek ${g.n}` ? '' : ` — ${g.label}`}${i === curLabel ? ' (current)' : ''}${gwStatus(i) === 'final' ? ' ✓' : ''}</option>`).join('')}</select>
     <span class="tag">${locked ? (gwIsOver(gw) ? 'Gameweek finished — locked' : 'Deadline passed — locked') : `Lineup open — locks ${new Date(gwFrom(gw)).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}</span>
     <span class="tag">GW points: <b class="gold">&nbsp;${liveScoreHtml(mid, gw)}</b></span>
     <span class="tag" role="status" style="font-weight:400">${netOn() && pendingLineups.has(key) ? 'Saving XI and bench…' : lineupStamp(mid, gw)}</span>
@@ -9418,7 +9589,7 @@ function viewTeam() {
   <div class="card" style="margin-bottom:18px">
     <h2 style="display:flex;align-items:center;gap:10px">The pitch ${editable && !notMine ? '<span class="muted pitch-hint" style="font-weight:400;font-size:12px">tap two players in a line to swap them — left back goes left</span>' : ''}
       ${(() => {
-        const opp = pairingsFor(gw).find(pr => pr.includes(mid));
+        const opp = tie?.pair;
         return opp ? `<button class="btn ghost small" id="showOpp" style="margin-left:auto">${teamView.showOpp ? 'Hide' : 'Show'} opponent</button>` : '';
       })()}
     </h2>
@@ -9430,15 +9601,15 @@ function viewTeam() {
       // puts duel-mine on top: their pitch first left yours ~1,180px down
       // (Fable UX review, 6 Nov 2026).
       if (!teamView.showOpp) return '';
-      const pair = pairingsFor(gw).find(pr => pr.includes(mid));
+      const pair = tie?.pair;
       if (!pair) return '';
       const oppMid = pair[0] === mid ? pair[1] : pair[0];
       const oxi = lineupFor(oppMid, gw);
       // their arrows too — you want to see the sub that's about to land on the
       // other side of the tie as much as your own (Marc, 24 Aug 2026)
       const oMarks = gwUnderway(gw) ? subMarks(oppMid, gw) : {};
-      return `${winProbBar(oppMid, mid, gw, mid)}<div class="duel-grid"><div class="duel-side duel-opp">
-        <h3 style="text-align:center">${kitSvg(oppMid)} ${esc(teamName(oppMid))} <b class="gold">${gwUnderway(gw) ? liveScoreHtml(oppMid, gw) : projectedGwScore(oppMid, gw)}</b></h3>
+      return `${tie.po ? knockoutNote(tie, oppMid, mid) : winProbBar(oppMid, mid, gw, mid)}<div class="duel-grid"><div class="duel-side duel-opp">
+        <h3 style="text-align:center">${kitSvg(oppMid)} ${esc(teamName(oppMid))} <b class="gold">${fixtureScore(oppMid, gw, tie)}</b></h3>
         ${adStrip(oppMid * 37 + gw, 3, oppMid)}
         <div class="pitch">${['GK', 'DF', 'MF', 'FW'].map(pos => `<div class="pitch-row">${oxi.map(pid => PLAYER_BY_ID[pid]).filter(p => p.pos === pos).map(p => `
           <div class="pitch-chip ${statusClass(p)}" data-pcard="${p.id}" style="cursor:pointer">
@@ -9459,7 +9630,7 @@ function viewTeam() {
             </div>`).join('') || '<span class="muted" style="font-size:11px">an empty bench</span>'}
         </div>
       </div><div class="duel-side duel-mine">
-        <h3 style="text-align:center">${crestSvg(mid, 15)} ${kitSvg(mid)} ${esc(teamName(mid))} <b class="gold">${gwUnderway(gw) ? liveScoreHtml(mid, gw) : projectedGwScore(mid, gw)}</b></h3>`;
+        <h3 style="text-align:center">${crestSvg(mid, 15)} ${kitSvg(mid)} ${esc(teamName(mid))} <b class="gold">${fixtureScore(mid, gw, tie)}</b></h3>`;
     })()}
     ${(() => {
       // browsing someone else's team: every chip opens the player card.
@@ -9503,7 +9674,7 @@ function viewTeam() {
         </div>`).join('')}
     </div>`;
     })()}
-    ${teamView.showOpp && pairingsFor(gw).find(pr => pr.includes(mid)) ? '</div></div>' : ''}
+    ${teamView.showOpp && tie ? '</div></div>' : ''}
     <p class="muted" style="font-size:11px;margin-top:6px">${editable && !notMine ? '<b>Tap two players to swap them.</b> ' : ''}Bench order = auto-sub order, leftmost first. ${notMine ? 'Tap a player' : '&#9432;'} for stats.</p>
   </div>
   <div class="draft-layout">
@@ -9700,7 +9871,14 @@ function bindTeam() {
   $('#teamGw').onchange = e => { teamView.gw = +e.target.value; render(); };
   const gw = teamView.gw, mid = teamView.mid;
   const so = $('#showOpp');
-  if (so) so.onclick = () => { teamView.showOpp = !teamView.showOpp; render(); };
+  if (so) so.onclick = () => {
+    teamView.showOpp = !teamView.showOpp;
+    // remembered for your own club only: a press on another club's pitch is for that look
+    if (teamView.mid === ((whoami && whoami !== -1) ? whoami : state.managers[0].id)) {
+      try { localStorage.setItem(SHOW_OPP_KEY, teamView.showOpp ? '1' : '0'); } catch { /* storage-less: it lasts the visit */ }
+    }
+    render();
+  };
   // --- stadium naming ---
   const cb = $('#clubBtn');
   if (cb) cb.onclick = () => { state.view = 'club'; save(); render(); };
@@ -9839,10 +10017,12 @@ function hubActor() {
   if (SANDBOX && transfersView.as != null && isCommissioner() && state.managers.some(m => m.id === transfersView.as)) return transfersView.as;
   return (whoami && whoami !== -1) ? whoami : state.managers[0].id;
 }
+// The Trough and the Data Room share the same pool, including when
+// signings land in the following gameweek.
+const inTroughPool = p => !hasLeft(p) && !arrivalLocked(p);
 function viewTransfers() {
   const mid = hubActor();
   const cur = currentGwIndex();
-  const ownedNow = ownedIdsAt(cur);
   // the man marked to go out now stays marked between claims, so he can
   // outlive his place in the squad (a claim lands, a trade, another phone).
   // Unmark him then, or Sign blames the position limits for a man who's gone.
@@ -9878,13 +10058,21 @@ function viewTransfers() {
      what a screen reader says. Nobody is "acting as" anyone when they are
      only watching, and on a phone a manager is not told he is acting as
      himself. */
-  const tabShort = { trough: 'Trough', claims: 'Waiver list', window: 'Window', trades: 'Trades', history: 'History', order: 'Order' };
+  const tabShort = { trough: 'Trough', claims: penOpen && tab === 'trough' ? 'Claims' : 'Waiver list', window: 'Window', trades: 'Trades', history: 'History', order: 'Order' };
   const watching = netOn() && (!whoami || whoami === -1);
-  const head = `<div class="team-controls card tr-tabs">
+  const phonePool = tab === 'trough' && matchMedia('(max-width: 700px)').matches;
+  // Ben, 19 Dec 2026: the list still says when it is empty, alongside
+  // the landing week. The spare room belongs to the first two players.
+  const phoneList = phonePool ? `<div class="lrow tr-list-link">
+    <button class="btn ghost small" data-trtab="claims">${nClaims
+      ? `${nClaims} waiver request${nClaims === 1 ? '' : 's'}`
+      : 'No waiver requests<span class="wl-more"> on your list</span>'} &rsaquo;</button></div>` : '';
+  const head = `<div class="team-controls card tr-tabs${phonePool ? ' tr-pool-tabs' : ''}">
     <div class="tr-tablist">${tabs.map(([id, label]) => `<button class="btn small ${tab === id ? '' : 'ghost'}" data-trtab="${id}" data-short="${tabShort[id] || label}">${label}${id === 'trades' && pendingIn ? ` <span class="tag live-tag">${pendingIn}</span>` : ''}${id === 'claims' && nClaims ? ` <span class="tag">${nClaims}</span>` : ''}${id === 'window' && nWindow ? ` <span class="tag">${nWindow}</span>` : ''}</button>`).join('')}</div>
     <div class="tr-lens">${SANDBOX && netOn() && isCommissioner() ? `<label class="tag">acting as&nbsp;<select id="actAsSel" style="font-size:11.5px">${state.managers.map(m => `<option value="${m.id}" ${m.id === mid ? 'selected' : ''}>${esc(managerName(m.id))}${m.id === whoami ? ' (me)' : ''}</option>`).join('')}</select></label>`
       : watching ? '' : `<span class="tag${mid === whoami ? ' tr-self' : ''}">acting as ${esc(managerName(mid))}</span>`}
-    <span class="tag" title="Squads and ownership on these pages are shown as of this gameweek — no deal ever rewrites a week already being played">deals land in <b>&nbsp;GW${GAMEWEEKS[tgwHub].n}</b>${tgwHub !== cur && gwStatus(cur) !== 'final' ? ` &middot; GW${GAMEWEEKS[cur].n} is in play` : ''}</span></div>
+    <span class="tag" title="Squads and ownership on these pages are shown as of this gameweek — no deal ever rewrites a week already being played">deals land in <b>&nbsp;GW${GAMEWEEKS[tgwHub].n}</b>${!phonePool && tgwHub !== cur && gwStatus(cur) !== 'final' ? ` &middot; GW${GAMEWEEKS[cur].n} is in play` : ''}</span></div>
+    ${phoneList}
   </div>
   ${netOn() && whoami && whoami !== -1 && whoami !== mid ? `<p class="tag live-tag" style="display:inline-block;margin-bottom:8px">ACTING AS ${esc(teamName(mid))} — every signing, waiver and trade on this page is theirs, not yours</p>` : ''}`;
   // your own squad, always in view while you deal (Ben, mock night: "i dont
@@ -9935,7 +10123,7 @@ function viewTransfers() {
     // phones: the pitch ate the whole first screen and buried the actual
     // Trough below the fold (Ben, GW1 eve: "the trough for mobile view needs
     // a bit of optimizing") — compact rows, same taps, half the height
-    if (matchMedia('(max-width: 700px)').matches) {
+    if (phonePool) {
       const row = (p, tag = '') => `
         <div class="srow trout-row ${statusClass(p)} ${transfersView.out === p.id ? 'sel' : ''} ${basketOuts.has(p.id) ? 'in-basket' : ''}" data-trout="${p.id}" title="${esc(p.name)} — ${transfersView.out === p.id ? 'tap to keep him' : 'tap to put him up'}">
           ${tag}<span class="pos-badge pos-${p.pos}">${p.pos}</span>${kitImg(p.team, p.pos === 'GK', p)}<span>${esc(p.name)}</span>
@@ -9948,10 +10136,11 @@ function viewTransfers() {
       // put up keeps it open, and once opened it stays open on this device.
       const outNow = transfersView.out && PLAYER_BY_ID[transfersView.out];
       const open = !!outNow || troughPitchOpen();
-      return `<details class="card trough-squad-fold" style="margin-bottom:14px" id="trMyPitch"${open ? ' open' : ''}>
-        <summary style="cursor:pointer"><h2 style="display:inline">&#128101; ${esc(teamName(mid))}</h2> <span class="muted" style="font-weight:400;font-size:12px">${outNow ? `${esc(outNow.name)} making way` : 'tap to choose who makes way'}</span>
-          <span class="quota-bar" style="display:flex;margin:6px 0 2px">${quotaPills(mid)}</span></summary>
+      return `<details class="card trough-squad-fold" id="trMyPitch"${open ? ' open' : ''}>
+        <summary><h2>Squad</h2><span class="quota-bar">${quotaPills(mid)}</span>
+          <span class="muted">${outNow ? `${esc(outNow.name)} making way` : ''}</span></summary>
         <div class="side-squad" style="margin-top:6px">
+          <b>${esc(teamName(mid))}</b> &middot; Tap to choose who makes way
           ${['GK', 'DF', 'MF', 'FW'].map(pos => starters.filter(p => p.pos === pos).map(p => row(p)).join('')).join('')}
           ${benchFor(mid, tgw).map((p, bi) => row(p, `<span class="tag" style="font-size:9px;padding:1px 5px">B${bi + 1}</span>`)).join('')}
         </div>
@@ -10013,6 +10202,10 @@ function viewTransfers() {
          go to work, find out when it runs. */
       const picks = windowPickNos(mid);
       const wlist = myWindowClaims(mid);
+      const loading = windowListLoading(mid), saving = netOn() && pendingWindowClaims.has(mid);
+      const status = loading ? 'Loading your window list…'
+        : saving ? (wlist.length ? 'Saving your window list…' : 'Withdrawing your last request…')
+        : wlist.length ? `${wlist.length} lodged &middot; highest first` : 'nothing lodged — you will sign nobody';
       const mySquad = squadAt(mid, transferGw()).sort((a, b) => POS_ORDER[a.pos] - POS_ORDER[b.pos] || rating(b) - rating(a));
       const shut = windowWaiverDone();
       // a line that cannot land says so on the row, exactly as the weekly list
@@ -10030,6 +10223,7 @@ function viewTransfers() {
             <button class="btn ghost small icon-btn" data-wcdn="${k}" title="Lower priority" ${k === wlist.length - 1 ? 'disabled' : ''} aria-label="Lower priority">&#9660;</button>
             <button class="btn ghost small icon-btn" data-wcdel="${k}" title="Withdraw" aria-label="Withdraw">&#10005;</button>
           </span>`}
+          ${shut ? '' : claimRepair(mid, wlist, k, true)}
         </div>`).join('');
       wdCard = `<div class="card" style="margin-bottom:14px">
         <h2>${window.january ? 'January Window Waiver' : 'The Window Waiver'} <span class="tag">${arrivals.length ? `&#128274; ${arrivals.length} new arrival${arrivals.length > 1 ? 's' : ''} locked` : 'Awaiting arrivals'}</span></h2>
@@ -10039,8 +10233,8 @@ function viewTransfers() {
         <p style="font-size:12.5px"><b>${esc(windowWaiverWhen())}.</b> ${shut ? '<span class="muted">The desk is shut for this run.</span>' : `Your ${window.january ? 'provisional ' : ''}picks are <b class="gold">#${picks.join('</b> and <b class="gold">#')}</b> of ${windowSlots().length}. Window signings cost no weekly waiver take. The Tuesday and Friday runs are unmoved.`}</p>
         ${window.january && !shut && (!netOn() || isCommissioner()) ? `<div class="lrow" style="gap:8px;flex-wrap:wrap"><label>February run (your local time) <input type="datetime-local" id="wwDate" aria-label="February window waiver date"></label><button class="btn small" id="wwSchedule">Set run date</button></div>` : ''}
         <div class="order-strip" style="margin:8px 0">${windowOrder().map(id => `<span class="order-chip ${id === mid ? 'now' : ''}">${esc(managerName(id))}</span>`).join('<span class="muted" style="align-self:center">&rsaquo;</span>')}<span class="tag" style="margin-left:10px">then back up</span></div>
-        ${shut ? '' : `<h3 style="margin-top:10px">Your list <span class="muted" style="font-weight:400;font-size:12px">${wlist.length ? `${wlist.length} lodged &middot; highest first` : 'nothing lodged — you will sign nobody'}</span></h3>
-        <div class="pick-log" style="max-height:240px">${wrows || '<span class="muted" style="font-size:12px">Empty. A blank list is a pass: you keep your fourteen and sign nobody.</span>'}</div>
+        ${shut ? '' : `<h3 style="margin-top:10px">Your list <span class="muted window-status" role="status" style="font-weight:400;font-size:12px">${status}</span></h3>
+        <div class="pick-log" style="max-height:240px">${wrows || (loading || saving ? '' : '<span class="muted" style="font-size:12px">Empty. A blank list is a pass: you keep your fourteen and sign nobody.</span>')}</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px">
           <select id="wcIn" aria-label="Player in" style="flex:1 1 180px;min-width:0">
             <option value="">Sign…</option>
@@ -10050,7 +10244,7 @@ function viewTransfers() {
             <option value="">…and drop</option>
             ${mySquad.map(p => `<option value="${p.id}">${p.pos} — ${esc(p.name)} (${esc(p.club)})</option>`).join('')}
           </select>
-          <button class="btn small" id="wcAdd">Add to list</button>
+          <button class="btn small" id="wcAdd" ${loading ? 'disabled' : ''}>Add to list</button>
         </div>
         <p class="muted" style="font-size:11px;margin-top:6px">Nobody sees your list, including the Chairman. You may lodge more than two — the extras are your cover for when somebody above you takes the man you wanted.</p>`}
         <p style="font-size:12px;margin-top:10px"><b>In the holding pen:</b> <span class="muted" style="font-weight:400">all ${arrivals.length} of them</span></p>
@@ -10074,7 +10268,11 @@ function viewTransfers() {
     // players go on waivers") — closed window means EVERYONE free is claim-only
     // the chamber outranks manual controls in ENFORCEMENT, so it must outrank
     // them here too — "THROWN OPEN" during a live mock was a lie (sol r2 P2)
-    const status = tw.mock ? `<span class="tag live-tag">TROUGH SHUT — ${esc(tw.why)}</span> <span class="tag">every signing goes through waivers until it reopens</span>`
+    const status = phonePool && !tw.mock && ctl !== 'closed'
+      ? ctl === 'open' ? '<span class="tag">Open now. Fresh drops clear at the next run.</span>'
+        : !tw.open ? `<span class="tag live-tag">Trough shut. Every free agent is on waivers${tw.until ? ` until ${fmtWhen(tw.until)}` : ' until the run'}.</span>`
+        : `<span class="tag" id="wvClock2" data-compact>${waiverClockLine(true)}</span>`
+      : tw.mock ? `<span class="tag live-tag">TROUGH SHUT — ${esc(tw.why)}</span> <span class="tag">every signing goes through waivers until it reopens</span>`
       : ctl === 'closed' ? '<span class="tag">CLOSED by the Chairman</span>'
       : ctl === 'open' ? '<span class="tag">THROWN OPEN — free agents sign instantly; fresh drops still clear at the next run</span>'
       : !tw.open ? `<span class="tag live-tag">TROUGH SHUT — ${esc(tw.why)}</span> <span class="tag">every free agent is on waivers${tw.until ? ` · clears ${fmtWhen(tw.until)}` : ' until the run'}</span>`
@@ -10083,30 +10281,35 @@ function viewTransfers() {
     // giving it a tab is that it does not run on into the weekly list
     if (tab === 'window') return `${head}${wdCard || '<div class="card"><p class="muted">The holding pen is empty. Nothing to bid for.</p></div>'}`;
     // and the Trough gets a signpost in its place, not the desk itself
-    const wdSign = arrivals.length ? `<div class="card" style="margin-bottom:14px">
+    const penLink = phonePool && arrivals.length
+      ? `<button class="btn ghost small tr-pen-link" data-trtab="window" aria-label="Open Window Waiver for ${arrivals.length} arrivals">${arrivals.length} arrival${arrivals.length > 1 ? 's' : ''} &rsaquo;</button>`
+      : '';
+    const wdSign = !arrivals.length || phonePool ? '' : `<div class="card" style="margin-bottom:14px">
       <p style="font-size:12.5px;margin:0;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <span>&#128274; <b>${arrivals.length} new arrival${arrivals.length > 1 ? 's' : ''}</b> locked in the holding pen — settled by the Window Waiver, ${esc(windowWaiverWhen())}. Separate list, separate run; nothing to do with the weekly one.</span>
         <button class="btn small" data-trtab="window" style="margin-left:auto">${nWindow ? `Your window list (${nWindow})` : 'Lodge a window list'}</button>
-      </p></div>` : '';
+      </p></div>`;
     // Ben, 15 Oct 2026, after Marc's first go: "the basket feature needs to
     // be a little more obvious". A labelled button, an explainer while the
     // basket is empty, and a bar pinned to the foot of the screen once it is
     // not, so the way to sign them never scrolls out of sight.
     const bLines = basketCheck(mid);
     const bDead = bLines.find(l => l.why);
-    const signableNow = PLAYERS.filter(p => !ownedNow.has(p.id) && !arrivalLocked(p) && !onWaivers(p)).length;
+    const ownedNow = ownedIdsAt(tgwHub);
+    const poolNow = PLAYERS.filter(p => !ownedNow.has(p.id) && inTroughPool(p));
+    const signableNow = poolNow.filter(p => !onWaivers(p)).length;
     // the panel review (Toby, Marc, Wilko, Lee, 29 Nov 2026): with the Trough
     // shut the search box read "0 players sniffing about" over a full list,
     // and the help said "tap Sign" while every button said Claim. When nobody
     // can be signed, count the men waiting on waivers and say Claim.
-    const waitingNow = signableNow ? 0 : PLAYERS.filter(p => !ownedNow.has(p.id) && !arrivalLocked(p) && onWaivers(p)).length;
+    const waitingNow = signableNow ? 0 : poolNow.length;
     const verbNow = signableNow ? 'Sign' : 'Claim';
     // a tip, not a fixture: once read it can be put away for good on this
     // device. The basket itself is still offered on every Sign sheet.
     let hintOff = false;
     try { hintOff = !!localStorage.getItem(`${LS_NS}-basket-tip-off`); } catch { /* private mode: keep the tip */ }
     const basketHint = BASKET_ON && !bLines.length && signableNow && ctl !== 'closed' && !hintOff
-      ? `<div class="basket-hint">&#129530; <span><b>Signing more than one?</b> Tap <b>Sign</b> as usual and choose <b>Basket it</b> at the end. Everyone after that goes in the basket, and you sign the lot in one go.</span><button class="basket-hint-x" id="bkTipOff" title="Got it — put this tip away" aria-label="Got it, put this tip away">&#10005;</button></div>` : '';
+      ? `<div class="basket-hint"><span aria-hidden="true">&#129530;</span><span><b class="tr-tip-intro">Signing more than one?</b> ${phonePool ? '<b>Sign</b> &rarr; <b>Basket it</b>' : 'Tap <b>Sign</b> as usual and choose <b>Basket it</b> at the end. Everyone after that goes in the basket, and you sign the lot in one go.'}</span><button class="basket-hint-x" id="bkTipOff" title="Got it — put this tip away" aria-label="Got it, put this tip away">&#10005;</button></div>` : '';
     const basketBar = !bLines.length ? ''
       : transfersView.basketBusy ? `<div class="basket-bar" role="status"><span>&#129530; Signing your basket&hellip;</span></div>`
       : `<div class="basket-bar" role="region" aria-label="Your basket">
@@ -10135,11 +10338,11 @@ function viewTransfers() {
         </div>
       </div>`;
     })();
-    return `${head}${myPitchCard}${wdSign}<div class="card">
-      <h2>Waivers &amp; The Trough <span class="trough-status">${status}</span></h2>
+    return `${head}${myPitchCard}${wdSign}<div class="card tr-pool">
+      <h2 class="tr-pool-head"><span class="tr-pool-title">Waivers &amp; The Trough </span><span class="trough-status">${status}</span>${penLink}</h2>
       <p class="muted trough-help-long" style="font-size:12px;margin-bottom:10px">Tap your <b>player out</b> on the pitch above then <b>${verbNow}</b> — or just tap <b>${verbNow}</b> on the man you want and pick who makes way. ${signableNow ? 'Instant if free, a waiver request if he&rsquo;s on waivers.' : 'Everyone is on waivers until the run, so it&rsquo;s a waiver request.'}</p>
       ${basketHint}${basketCard}
-      ${(() => {
+      ${phonePool ? '' : (() => {
         // the waiver list lives on its own tab now (Ian, 25 Aug: 30 requests
         // made this page a scroll marathon). Marc wanted it visible at the
         // top — this chip is both: one line, never grows. The never-hide
@@ -10152,11 +10355,13 @@ function viewTransfers() {
         </div>`;
       })()}
       ${ctl === 'closed' ? '<p class="muted" style="font-size:12.5px">The Trough is closed. Complaints to the group chat.</p>' : `
+      <div class="tr-search-bar">
       <select id="trOut" aria-label="Player out (optional)" style="width:100%;max-width:420px;margin-bottom:8px;display:block" title="Marc's dropdown — the pitch above does the same job">
-        <option value="">Player out (optional)</option>
+        <option value="">Player out${phonePool ? '' : ' (optional)'}</option>
         ${squadAt(mid, transferGw()).sort((a, b) => POS_ORDER[a.pos] - POS_ORDER[b.pos] || rating(b) - rating(a)).map(pp => `<option value="${pp.id}" ${transfersView.out === pp.id ? 'selected' : ''}>${pp.pos} — ${esc(pp.name)} (${esc(pp.club)})</option>`).join('')}
       </select>
       <input type="text" id="trSearch" value="${esc(transfersView.q || '')}" aria-label="Search the Trough" placeholder="Search · ${signableNow ? `${signableNow} available` : `${waitingNow} on waivers`}" style="width:100%;max-width:420px;margin-bottom:8px;display:block">
+      </div>
       <div id="trResults" class="pick-log"></div>`}
       ${netOn() && isCommissioner() ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
         <button class="btn small" id="runWaivers" ${state.mock?.phase === 'live' ? 'disabled title="A Chamber match is live — waivers wait for full time"' : ''}>Process waivers now</button>
@@ -10198,6 +10403,7 @@ function viewTransfers() {
           <button class="btn ghost small icon-btn" data-claimdn="${k}" title="Lower priority" ${k === claims.length - 1 ? 'disabled' : ''} aria-label="Lower priority">&#9660;</button>
           <button class="btn ghost small icon-btn" data-claimdel="${k}" title="Withdraw" aria-label="Withdraw">&#10005;</button>
         </span>
+        ${claimRepair(mid, claims, k, false)}
       </div>`).join('');
     // the window's completed business, so a multi-move session is visible as
     // you go ("what if you want to do multiple transfers at once… you should
@@ -10523,6 +10729,7 @@ function bindTransfers() {
   };
   const wwr = $('#wwRun');
   if (wwr) wwr.onclick = () => { if (confirm('Run the window waiver now? Every lodged list is resolved and the leftovers go to the Trough.')) runWindowWaiver(); };
+  bindClaimRepairs(mid);
   // --- the Window Waiver list (Marc, 30 Aug 2026) ---
   const wcAdd = $('#wcAdd');
   if (wcAdd) wcAdd.onclick = () => {
@@ -10543,7 +10750,6 @@ function bindTransfers() {
     if (arr.some(c => c.in === inId && c.out === outId)) { toast('That line is already on your list'); return; }
     arr.push({ in: inId, out: outId });
     setWindowClaims(mid, arr);
-    toast(`Lodged: ${inP.name} in, ${outP.name} out — #${arr.length} on your list`);
   };
   document.querySelectorAll('[data-wcdel]').forEach(b => b.onclick = () => {
     const arr = [...myWindowClaims(mid)]; arr.splice(+b.dataset.wcdel, 1); setWindowClaims(mid, arr);
@@ -10635,7 +10841,15 @@ function bindTransfers() {
   // the player-out dropdown (Marc, UAT night: "we had a drop down… bit of a
   // faff on the pitch") — same state as the pitch taps, either works
   const trOut = $('#trOut');
-  if (trOut) trOut.onchange = () => { transfersView.out = +trOut.value || null; render(); };
+  if (trOut) trOut.onchange = () => {
+    transfersView.out = +trOut.value || null;
+    render();
+    // Opening the squad on the new selection moves the search off screen.
+    const next = $('#trSearch');
+    if ($('#trMyPitch') && next && next.getBoundingClientRect().top > innerHeight * .55) {
+      next.scrollIntoView({ block: 'center' });
+    }
+  };
   document.querySelectorAll('[data-histkind]').forEach(b => b.onclick = () => { transfersView.histKind = b.dataset.histkind; transfersView.histPage = 0; render(); });
   document.querySelectorAll('[data-histpage]').forEach(b => b.onclick = () => { transfersView.histPage = Math.max(0, +b.dataset.histpage); render(); });
   document.querySelectorAll('[data-histfull]').forEach(b => b.onclick = () => { transfersView.histFull = !!b.dataset.histfull; render(); });
@@ -10787,7 +11001,7 @@ function bindTransfers() {
       document.querySelectorAll('[data-trout]').forEach(c => c.classList.toggle('sel', +c.dataset.trout === transfersView.out));
       // the phone fold's heading names the man going (Fable check, 29 Nov)
       const foldNote = document.querySelector('#trMyPitch > summary > .muted');
-      if (foldNote) foldNote.textContent = transfersView.out && PLAYER_BY_ID[transfersView.out] ? `${PLAYER_BY_ID[transfersView.out].name} making way` : 'tap to choose who makes way';
+      if (foldNote) foldNote.textContent = transfersView.out && PLAYER_BY_ID[transfersView.out] ? `${PLAYER_BY_ID[transfersView.out].name} making way` : '';
       // and Marc's dropdown follows the pitch. It used to sit there still
       // naming the last man you picked in it while a DIFFERENT player went out
       // — the sign button reads transfersView.out, not the select (Toby,
@@ -10840,21 +11054,38 @@ function bindTransfers() {
       let pool = transfersView.scope === 'watch' ? watched.map(id => PLAYER_BY_ID[id])
         : transfersView.owner != null ? PLAYERS.filter(p => ownedBy[p.id] === transfersView.owner)
         : transfersView.scope === 'all' ? [...PLAYERS]
-        : transfersView.scope === 'waivers' ? PLAYERS.filter(p => !owned.has(p.id) && !arrivalLocked(p) && onWaivers(p) && !hasLeft(p))
-        : transfersView.scope === 'free' ? PLAYERS.filter(p => !owned.has(p.id) && !arrivalLocked(p) && !onWaivers(p) && !hasLeft(p))
-        : PLAYERS.filter(p => !owned.has(p.id) && !arrivalLocked(p) && !hasLeft(p));
+        : transfersView.scope === 'waivers' ? PLAYERS.filter(p => !owned.has(p.id) && inTroughPool(p) && onWaivers(p))
+        : transfersView.scope === 'free' ? PLAYERS.filter(p => !owned.has(p.id) && inTroughPool(p) && !onWaivers(p))
+        : PLAYERS.filter(p => !owned.has(p.id) && inTroughPool(p));
       if (trPosOn().length) pool = pool.filter(p => trPosOn().includes(p.pos));
       if (transfersView.club) pool = pool.filter(p => p.team === transfersView.club);
       if (q) pool = pool.filter(p => normName(p.name).includes(q) || normName(p.team).includes(q) || normName(p.club).includes(q));
-      const s = transfersView.sort;
+      let s = transfersView.sort;
       const live = seasonHasStats();
       const landingGwN = GAMEWEEKS[transferGw()]?.n ?? null;
+      // what he is worth in the gameweek the deal lands in, on the row itself
+      // (landingProj); ranking by it asks for every man's, so once each a draw
+      const landIdx = transferGw();
+      const landXpMemo = new Map();
+      const landXp = p => {
+        if (!landXpMemo.has(p.id)) landXpMemo.set(p.id, landingProj(p, landIdx));
+        return landXpMemo.get(p.id);
+      };
       // every fixture shown in the Trough is read through the landing-gameweek
       // lens — the same rule Marc applied to the pitch and bench chips
       const cols = STAT_COLS(live).map(c => c.k === 'vs'
         ? { ...c, h: landingGwN ? `GW${landingGwN}` : c.h, t: 'Fixture in the gameweek this deal lands in', v: (m, p) => nextFxHtml(p.team, landingGwN) }
         : c);
-      pool.sort(metricSort(s));
+      /* It sits under his points, in the one number column a phone has, and
+         that column's heading ranks by either. In the column rather than in
+         the line of text beside it: said there, it tipped the longer rows
+         over onto another line (measured on the real league's Trough,
+         19 Dec 2026), and a column can be read down. A manager who has chosen
+         his own columns keeps exactly those. */
+      const projCol = matchMedia('(max-width: 700px)').matches && landingGwN != null && cols.length === 1 && cols[0].k === 'pts';
+      // the Proj ranking only exists where its numbers are on show
+      if (s === 'next' && !projCol) s = transfersView.sort = 'pts';
+      pool.sort(s === 'next' ? (a, b) => (landXp(b) - landXp(a)) || rating(b) - rating(a) : metricSort(s));
       const twNow = troughWindow();
       // the generic "clears when waivers run" said nothing the page banner
       // doesn't already — repeated 400 times it wrapped every row to four
@@ -10876,13 +11107,15 @@ function bindTransfers() {
       const bannerSaysWaivers = !!twNow.mock || (waiverControl() === 'auto' && !twNow.open);
       const waivNote = allWaiv && !bannerSaysWaivers ? `Everyone here is on waivers${clearsTxt ? `, ${esc(clearsTxt)}` : ''}. ` : '';
       const hint = outP ? `<div class="muted" style="font-size:11.5px;padding:2px 0 6px">${waivNote}Making room for ${esc(outP.name)} (${outP.pos}) to leave:</div>`
-        : `<div class="muted" style="font-size:11.5px;padding:2px 0 6px">${waivNote}Tap ${allWaiv ? 'Claim' : 'Sign'} on the man you want and the Committee will ask who makes way${allWaiv ? '' : ': instant if he&rsquo;s free, a claim if he&rsquo;s on waivers'}. Tap a column to sort.</div>`;
+        : `<div class="muted" style="font-size:11.5px">${waivNote}<span class="tr-pool-help">Tap ${allWaiv ? 'Claim' : 'Sign'} on the man you want and the Committee will ask who makes way${allWaiv ? '' : ': instant if he&rsquo;s free, a claim if he&rsquo;s on waivers'}. Tap a column to sort.</span></div>`;
       const table = `
       <div style="overflow-x:auto">
       <table class="pool-table">
         <thead><tr>
           <th data-trsort="name">Player</th>
-          ${cols.map(c => c.sortable === false ? `<th class="num" data-stat="${c.k}" title="${esc(c.t)}">${c.h}</th>` : `<th class="num" data-stat="${c.k}" data-trsort="${c.k}" title="${esc(c.t)}">${c.h} ${s === c.k ? '▾' : ''}</th>`).join('')}<th class="act" aria-label="Player actions"></th>
+          ${cols.map(c => projCol
+            ? `<th class="num th-two" data-stat="pts" data-trsort="${s === 'pts' ? 'next' : 'pts'}" title="Points this season, over his projection for GW${landingGwN}. Tap to rank by the other.">${c.h} ${s === 'pts' ? '▾' : ''}<button type="button" class="th-proj${s === 'next' ? ' on' : ''}" id="trSortProj" aria-pressed="${s === 'next'}">Proj${s === 'next' ? ' ▾' : ''}</button></th>`
+            : c.sortable === false ? `<th class="num" data-stat="${c.k}" title="${esc(c.t)}">${c.h}</th>` : `<th class="num" data-stat="${c.k}" data-trsort="${c.k}" title="${esc(c.t)}">${c.h} ${s === c.k ? '▾' : ''}</th>`).join('')}<th class="act" aria-label="Player actions"></th>
         </tr></thead>
         <tbody>${shown.map(p => {
           const ownerMid = ownedBy[p.id];
@@ -10908,7 +11141,7 @@ function bindTransfers() {
             : `<button class="btn small ${waiv || locked ? 'ghost' : ''} ${ok || needOut ? '' : 'dim'}" data-trin="${p.id}" data-waiv="${waiv ? 1 : 0}" ${needOut ? 'data-needout="1"' : ''} ${ok || needOut ? '' : `data-why="${esc(why)}" title="${esc(why)}"`}>${locked ? '&#128274;' : waiv ? (claimRank.has(p.id) ? `Claimed #${claimRank.get(p.id)}` : 'Claim') : 'Sign'}</button>`;
           return `<tr class="${statusClass(p)}">
             <td class="pcol"><div class="pcell">${photoImg(p)}<div><button type="button" class="pname plink player-name-btn" data-pcard="${p.id}" title="Open ${esc(playerDisplayName(p))}'s stats">${natFlag(p)} <span class="pn-txt">${esc(playerDisplayName(p))}</span></button>${provChip(p)}<div class="pclub">${flagImg(p.team)} ${esc(p.club)} · <span class="pos-badge pos-${p.pos}">${p.pos}</span> <span class="pfx">· ${nextFxHtml(p.team, landingGwN)}</span>${ownerMid ? ` · <b style="color:var(--text)">${esc(teamName(ownerMid))}</b>${onBlock(p.id) ? ' · <span style="color:var(--accent)">&#128276; transfer-listed</span>' : ''}` : locked ? ' · <span class="muted">&#128274; new arrival</span>' : waiv ? (allWaiv ? '' : ` · <span style="color:var(--accent)">on waivers${clearsTxt ? ` · ${esc(clearsTxt)}` : ''}</span>`) : ' · <span class="muted">free</span>'} ${statusChip(p)}</div></div></div></td>
-            ${cols.map(c => `<td class="num${c.cls || ''}" data-stat="${c.k}">${c.v(m, p)}</td>`).join('')}
+            ${cols.map(c => `<td class="num${c.cls || ''}" data-stat="${c.k}">${c.v(m, p)}${projCol ? `<span class="pxp${s === 'next' ? ' on' : ''}" title="Projected for GW${landingGwN}: his points a game, times his chance of playing, times his club&rsquo;s fixtures that week">${landXp(p) >= 0.05 ? landXp(p).toFixed(1) : '&ndash;'}</span>` : ''}</td>`).join('')}
             <td class="act"><div class="row-actions tr-actions">
               ${compareButtonHtml(p.id)}${watchBtnHtml(mid, p.id)}
               <span class="tr-deal">${action}</span>
@@ -10925,25 +11158,27 @@ function bindTransfers() {
       const foldFilters = matchMedia('(max-width: 700px)').matches;
       const winHtml = statWindowHtml(transfersView.win || null);
       const clubOwnerHtml = `
-        <select id="trClub" style="padding:6px 8px;font-size:12px">
+        <select id="trClub" aria-label="Filter by Premier League club" style="padding:6px 8px;font-size:12px">
           <option value="">All clubs</option>
           ${TEAMS.map(t => `<option value="${esc(t.name)}" ${transfersView.club === t.name ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
         </select>
         ${ownerFilterHtml('id="trOwner" style="padding:6px 8px;font-size:12px"', transfersView.owner)}`;
       const foldedOn = winHtml && transfersView.win ? 1 : 0;
+      const activeScope = transfersView.owner == null ? transfersView.scope : null;
+      const watchLabel = count => `<span aria-hidden="true">&#128065;</span> <span${count ? ' class="watch-counted"' : ''}>Watchlist</span>${count ? ` (${count})` : ''}`;
       results.innerHTML = hint + (foldFilters
-        ? scoutViewHtml('transfers', winHtml, foldedOn) + `<div class="scout-filter-selects tr-phone-selects">${clubOwnerHtml}</div>`
+        ? `<div class="scout-filter-selects tr-phone-selects">${clubOwnerHtml}${scoutViewHtml('transfers', winHtml, foldedOn)}</div>`
         : scoutViewHtml('transfers') + winHtml) + `
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 8px;align-items:center">
+      <div class="tr-quick-filters">
         <button class="btn small ${trPosOn().length ? 'ghost' : ''}" data-trpos="" title="Show every position">All</button>
         ${['GK', 'DF', 'MF', 'FW'].map(pp => `<button class="btn small ${trPosOn().includes(pp) ? '' : 'ghost'}" data-trpos="${pp}" aria-pressed="${trPosOn().includes(pp)}" title="${trPosOn().includes(pp) ? `Stop showing ${pp}` : `Also show ${pp}`}">${pp}</button>`).join('')}
         ${foldFilters ? '' : clubOwnerHtml}
-        <span style="width:8px"></span>
-        <button class="btn small ${transfersView.scope === 'avail' ? '' : 'ghost'}" data-trscope="avail" title="Everyone you could get: free to sign now, plus the waiver queue">Available</button>
-        <button class="btn small ${transfersView.scope === 'free' ? '' : 'ghost'}" data-trscope="free">Free agents</button>
-        <button class="btn small ${transfersView.scope === 'waivers' ? '' : 'ghost'}" data-trscope="waivers" title="Everyone currently claim-only, and when they clear">On waivers</button>
-        <button class="btn small ${transfersView.scope === 'all' ? '' : 'ghost'}" data-trscope="all" title="Owned players too, and men who have left the league">Everyone</button>
-        <button class="btn small ${transfersView.scope === 'watch' ? '' : 'ghost'}" data-trscope="watch" title="Your private targets, split into unowned and owned players">&#128065; Watchlist${watched.length ? ` (${watched.length})` : ''}</button>
+        ${foldFilters ? '' : '<span style="width:8px"></span>'}
+        <button class="btn small ${activeScope === 'avail' ? '' : 'ghost'}" data-trscope="avail" title="Everyone you could get: free to sign now, plus the waiver queue">Available</button>
+        <button class="btn small ${activeScope === 'free' ? '' : 'ghost'}" data-trscope="free" aria-label="Free agents">Free${foldFilters ? '' : ' agents'}</button>
+        <button class="btn small ${activeScope === 'waivers' ? '' : 'ghost'}" data-trscope="waivers" title="Everyone currently claim-only, and when they clear">${foldFilters ? 'Waivers' : 'On waivers'}</button>
+        <button class="btn small ${activeScope === 'all' ? '' : 'ghost'}" data-trscope="all" title="Owned players too, and men who have left the league">Everyone</button>
+        <button class="btn small ${activeScope === 'watch' ? '' : 'ghost'}" data-trscope="watch" title="Your private targets, split into unowned and owned players">${watchLabel(watched.length)}</button>
       </div>
       ${transfersView.scope === 'watch' ? `<div role="group" aria-label="Watchlist ownership" style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px">
         <button class="btn small ${showOwnedWatch ? 'ghost' : ''}" data-watchscope="unowned" aria-pressed="${!showOwnedWatch}">Unowned (${unownedWatch.length})</button>
@@ -10977,9 +11212,9 @@ function bindTransfers() {
       }
       results.querySelectorAll('[data-trscope]').forEach(b => b.onclick = () => {
         transfersView.scope = b.dataset.trscope;
-        // Watchlist is its own lens: a previously selected squad must not
-        // override it and put all the owned players straight back (Lee).
-        if (transfersView.scope === 'watch') transfersView.owner = null;
+        // A squad and the ownership chips answer the same question. The
+        // last tap must win in both directions, not only for Watchlist.
+        transfersView.owner = null;
         transfersView.limit = 20; renderTrResults();
       });
       results.querySelectorAll('[data-watchscope]').forEach(b => b.onclick = () => {
@@ -10989,18 +11224,25 @@ function bindTransfers() {
       results.querySelectorAll('[data-watch]').forEach(b => b.onclick = () => {
         if (!canActFor(mid)) { toast('Sign in to keep a watchlist'); return; }
         const pid = +b.dataset.watch;
-        const on = toggleWatch(mid, pid).includes(pid);
+        const list = toggleWatch(mid, pid);
+        if (!list) return;
+        const on = list.includes(pid);
         toast(on ? `${PLAYER_BY_ID[pid]?.name || 'He'} is on your watchlist` : `${PLAYER_BY_ID[pid]?.name || 'He'} is off your watchlist`);
         // in the watchlist lens the row has just left the list, so redraw;
         // elsewhere only the button changed
         if (transfersView.scope === 'watch') { renderTrResults(); return; }
-        results.querySelectorAll(`[data-watch="${pid}"]`).forEach(x => x.outerHTML = watchBtnHtml(mid, pid));
+        // Keep the live button, its handler and its focus. Replacing it
+        // left a second tap on the eye dead until the next full redraw.
+        b.classList.toggle('watch-on', on);
+        b.setAttribute('aria-pressed', String(on));
+        b.setAttribute('aria-label', (on ? 'Stop watching ' : 'Watch ') + (PLAYER_BY_ID[pid]?.name || 'this player'));
+        b.title = on ? 'On your watchlist — tap to drop him' : 'Watch him: he joins your private Trough watchlist';
         // the tally on the scope chip is part of the same thought — leaving it
         // stale until the next full render reads as the tap not registering
         const chip = results.querySelector('[data-trscope="watch"]');
         if (chip) {
           const count = watchIds(mid).filter(id => PLAYER_BY_ID[id] && owned.has(id) === showOwnedWatch).length;
-          chip.innerHTML = `&#128065; Watchlist${count ? ` (${count})` : ''}`;
+          chip.innerHTML = watchLabel(count);
         }
       });
       results.querySelectorAll('[data-trtrade]').forEach(b => b.onclick = () => {
@@ -11211,7 +11453,7 @@ function bindTransfers() {
     setTimeout(() => {
       tradeWith.onchange();
       const cb = pickers.querySelector(`[data-trside="theirs"][value="${tf.get}"]`);
-      if (cb) cb.checked = true;
+      if (cb) { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); }
     }, 0);
   }
   if (tradeWith) {
@@ -11233,20 +11475,41 @@ function bindTransfers() {
           ${col(`${esc(managerName(mid))} gives`, mine, 'mine')}
           ${col(`${esc(managerName(other))} gives`, theirs, 'theirs')}
         </div>
+        <p id="tradeCheck" role="status" aria-live="polite" style="font-size:12px;margin:0 0 8px"></p>
         <input type="text" id="tradeTerms" maxlength="200" placeholder="Side terms (optional) — loan-backs, first refusals, the nonsense…" style="width:100%;margin-bottom:8px">
-        <button class="btn small" id="tradeGo">Propose trade</button>`;
+        <button class="btn small" id="tradeGo" aria-describedby="tradeCheck">Propose trade</button>`;
       const tradeGo = pickers.querySelector('#tradeGo');
       if (!tradeGo) return;
+      // Check the landing squads on every edit, and again on submit in
+      // case another deal or a deadline intervened. The desk still decides.
+      const feedback = pickers.querySelector('#tradeCheck');
+      const readTrade = () => {
+        const ids = side => [...pickers.querySelectorAll(`[data-trside="${side}"]:checked`)].map(x => +x.value);
+        const give = ids('mine'), get = ids('theirs'), problems = [];
+        const gw = transferGw();
+        const check = (id, outIds, inIds) => {
+          const squad = squadAt(id, gw);
+          const after = [...squad.filter(p => !outIds.includes(p.id)), ...inIds.map(pid => PLAYER_BY_ID[pid])];
+          if (after.some(p => !p) || after.length !== squad.length) {
+            problems.push(`${managerName(id)}'s squad changed. Choose again.`);
+          } else if (!squadShapeOk(after)) {
+            problems.push(`${managerName(id)} - ${shapeWhy(after)}.`);
+          }
+        };
+        if (give.length !== get.length) problems.push(`${give.length} for ${get.length}. Pick the same number each way.`);
+        else if (give.length) { check(mid, give, get); check(other, get, give); }
+        else problems.push('Pick at least one player on each side.');
+        feedback.textContent = problems.join(' ') || `${give.length} for ${get.length}. Both squads fit.`;
+        feedback.className = problems.length && (give.length || get.length) ? 'warn' : 'muted';
+        tradeGo.setAttribute('aria-disabled', String(!!problems.length));
+        return { give, get, valid: !problems.length };
+      };
+      pickers.onchange = e => { if (e.target.matches('[data-trside]')) readTrade(); };
+      readTrade();
       tradeGo.onclick = async () => {
         if (!actGuard(mid, 'trade')) return;
-        const give = [...pickers.querySelectorAll('[data-trside="mine"]:checked')].map(x => +x.value);
-        const get = [...pickers.querySelectorAll('[data-trside="theirs"]:checked')].map(x => +x.value);
-        if (!give.length || !get.length) { toast('Pick at least one player on each side'); return; }
-        if (give.length !== get.length) { toast(`Same number each way — you've ticked ${give.length} for ${get.length}`); return; }
-        const giveSet = new Set(give), getSet = new Set(get);
-        const meAfter = [...squadAt(mid, transferGw()).filter(p => !giveSet.has(p.id)), ...get.map(pid => PLAYER_BY_ID[pid])];
-        const themAfter = [...squadAt(other, transferGw()).filter(p => !getSet.has(p.id)), ...give.map(pid => PLAYER_BY_ID[pid])];
-        if (!squadShapeOk(meAfter) || !squadShapeOk(themAfter)) { toast('That combination breaks a squad’s position limits'); return; }
+        const { give, get, valid } = readTrade();
+        if (!valid) { toast(feedback.textContent); return; }
         const terms = $('#tradeTerms').value.trim();
         if (!await confirmSheet({
           title: `Propose to ${esc(managerName(other))}?`,
@@ -11395,8 +11658,8 @@ function viewDash() {
   // post-round waiver run processes, the new one after (Ben, 25 Aug —
   // "dashboard is still showing gw1 team?" the morning after run one)
   const cur = leagueGwIndex();
-  const pair = pairingsFor(cur).find(pr => pr.includes(mid));
-  const opp = pair ? (pair[0] === mid ? pair[1] : pair[0]) : null;
+  const tie = fixtureFor(mid, cur), pair = tie?.pair;
+  const waiting = !pair && cur >= REGULAR_GWS && !knockoutTies(cur).length;
   const started = gwUnderway(cur); // display truth — a simulated GW counts
   const editableGw = nextEditableGw();
   const offersIn = toArr(state.trades).filter(t => t.status === 'pending' && t.to === mid);
@@ -11425,15 +11688,15 @@ function viewDash() {
       ${identityLoading() ? '' : '<button class="btn" id="dashSignIn">Sign in</button>'}
     </div>` : `
     <div class="card">
-      <h2>GW${GAMEWEEKS[cur].n} — Your Matchup</h2>
+      <h2>GW${GAMEWEEKS[cur].n} — ${cur < REGULAR_GWS ? 'Your Matchup' : stageName(cur)}</h2>
       ${pair ? `
-      <div class="h2h-fx fx-hero" data-mu="${pair[0]}:${pair[1]}:${cur}" style="cursor:pointer;font-size:15px">
+      <button type="button" class="h2h-fx fx-hero po-link" data-mu="${pair[0]}:${pair[1]}:${cur}" style="font-size:15px">
         <span class="fx-side">${kitSvg(pair[0], 28)}<b>${esc(teamName(pair[0]))}</b></span>
-        <span class="fx-score${started ? '' : ' projected'}">${started ? '' : '<span class="proj-tag">proj</span> '}${started ? liveScoreHtml(pair[0], cur) : projectedGwScore(pair[0], cur)} &ndash; ${started ? liveScoreHtml(pair[1], cur) : projectedGwScore(pair[1], cur)}</span>
+        <span class="fx-score${started ? '' : ' projected'}">${started ? '' : '<span class="proj-tag">proj</span> '}${fixtureScore(pair[0], cur, tie)} &ndash; ${fixtureScore(pair[1], cur, tie)}</span>
         <span class="fx-side">${kitSvg(pair[1], 28)}<b>${esc(teamName(pair[1]))}</b></span>
-      </div>
+      </button>
       <div class="venue-line">${derbyTag(pair[0], pair[1]) ? derbyTag(pair[0], pair[1]) + ' &middot; ' : ''}at ${esc(stadium(pair[0]))}${gwStatus(cur) === 'final' ? ' &middot; full time' : ''}</div>
-      ${winProbBar(pair[0], pair[1], cur, mid, 'dash')}
+      ${tie.po ? knockoutNote(tie, pair[0], pair[1], 'dash') : winProbBar(pair[0], pair[1], cur, mid, 'dash')}
       <button type="button" class="btn ghost small dash-pitch-toggle" id="dashPitchToggle" aria-controls="dashPitches" aria-expanded="${pitchesOpen}">${pitchesOpen ? 'Hide the pitches' : 'Show the pitches'}</button>
         <div class="mu-grid dash-mu${pitchesOpen ? ' open' : ''}" id="dashPitches" style="margin-top:10px">
         ${pair.map(pmid => `<div>
@@ -11441,7 +11704,7 @@ function viewDash() {
           ${dashMiniPitch(pmid, cur)}
         </div>`).join('')}
         </div>
-      ` : '<p class="muted">No fixture this week — playoffs or the off-season.</p>'}
+      ` : `<p class="muted">${waiting ? waitingForDraw(cur) : 'Your club has no tie this round.'}</p>`}
       <p class="muted" style="font-size:12px;margin-top:10px">You sit <b style="color:var(--text)">${myPos}${['th','st','nd','rd'][((myPos%100>10&&myPos%100<14)?0:Math.min(myPos%10,4))] || 'th'}</b>.</p>
       <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
         <button class="btn small" data-goto="team">${editableGw == null ? 'View my team' : 'Set my lineup'}</button>
@@ -11468,11 +11731,12 @@ function viewDash() {
         const lastRes = [];
         for (let k = cur; k >= 0 && lastRes.length < 3; k--) {
           if (gwStatus(k) !== 'final') continue;
-          const pr = pairingsFor(k).find(x => x.includes(mid));
-          if (!pr) continue;
-          const opp = pr[0] === mid ? pr[1] : pr[0];
-          const my = gwManagerPoints(mid, k), th = gwManagerPoints(opp, k);
-          lastRes.push({ k, opp, my, th, r: my > th ? 'W' : my < th ? 'L' : 'D' });
+          const t = fixtureFor(mid, k);
+          if (!t) continue;
+          const opp = t.pair[0] === mid ? t.pair[1] : t.pair[0];
+          const my = gwManagerPoints(mid, k) + headStart(t, mid), th = gwManagerPoints(opp, k) + headStart(t, opp);
+          const r = t.winner != null ? (t.winner === mid ? 'W' : 'L') : my > th ? 'W' : my < th ? 'L' : 'D';
+          lastRes.push({ k, opp, my, th, r });
         }
         const badge = r => r === 'W' ? '<b style="color:#3fb96d">W</b>' : r === 'L' ? '<b style="color:#e05555">L</b>' : '<b class="muted">D</b>';
         return lastRes.length ? `<h3 style="margin-top:12px">Last three</h3>
@@ -11480,8 +11744,8 @@ function viewDash() {
       })()}
       ${(() => {
         const next = [];
-        for (let k = cur + 1; k < REGULAR_GWS && next.length < 3; k++) {
-          const pr = pairingsFor(k).find(x => x.includes(mid));
+        for (let k = cur + 1; k < GAMEWEEKS.length && next.length < 3; k++) {
+          const pr = fixtureFor(mid, k)?.pair;
           if (pr) next.push({ k, opp: pr[0] === mid ? pr[1] : pr[0] });
         }
         return next.length ? `<h3 style="margin-top:12px">Next three</h3>
@@ -13050,7 +13314,7 @@ function reviewArticle(last, pick) {
    from the current table all season (seeds + points-based QF handicaps firm
    up as the table does), then the real thing once GW33 settles */
 function bracketCard() {
-  const po = playoffState();
+  const po = playoffDraw();
   const rows = standingsBefore(REGULAR_GWS).rows;
   const seeds = po ? po.seeds : rows.slice(0, 8).map(r => r.id);
   if (seeds.length < 8) return '';
@@ -13061,43 +13325,45 @@ function bracketCard() {
   const qfs = po ? po.qfs : [[seeds[0], seeds[7]], [seeds[3], seeds[4]], [seeds[2], seeds[5]], [seeds[1], seeds[6]]];
   const hcaps = po ? po.handicaps : qfs.map(([a, b]) => qfHandicap(tablePts[a] || 0, tablePts[b] || 0));
   const seedNo = id => seeds.indexOf(id) + 1;
-  const box = (a, b, { hcap = 0, score = null, winner = null, labelA = '', labelB = '' } = {}) =>
-    `<div class="br-tie">${[a, b].map((id, j) => id == null
-      ? `<div class="br-side br-tbd muted">${j ? labelB : labelA}</div>`
-      : `<div class="br-side${winner != null ? (winner === id ? ' br-won' : ' br-out') : ''}">
+  const box = (a, b, { gw = null, hcap = 0, score = null, winner = null, labelA = '', labelB = '' } = {}) => {
+    const link = gw != null && a != null && b != null;
+    return `<${link ? 'button' : 'div'} class="br-tie"${link ? ` type="button" data-mu="${a}:${b}:${gw}"` : ''}>${[a, b].map((id, j) => id == null
+      ? `<span class="br-side br-tbd muted">${j ? labelB : labelA}</span>`
+      : `<span class="br-side${winner != null ? (winner === id ? ' br-won' : ' br-out') : ''}">
           <span class="br-seed">${seedNo(id)}</span>${kitSvg(id, 15)}<span class="br-name">${esc(teamName(id))}</span>
           ${j === 0 && hcap ? `<span class="gold br-hcap" title="Head start — the full table-Points gap between the pair">+${hcap}</span>` : ''}
           ${score ? `<span class="br-pts">${score[j]}</span>` : ''}
-        </div>`).join('')}</div>`;
+        </span>`).join('')}</${link ? 'button' : 'div'}>`;
+  };
   const qfCol = qfs.map((pair, k) => {
     const sc = po && gwStatus(po.qfIdx) !== 'upcoming'
       ? [gwManagerPoints(pair[0], po.qfIdx) + hcaps[k], gwManagerPoints(pair[1], po.qfIdx)] : null;
-    return box(pair[0], pair[1], { hcap: hcaps[k], score: sc, winner: po?.qfWinners ? po.qfWinners[k] : null });
+    return box(pair[0], pair[1], { gw: po?.qfIdx, hcap: hcaps[k], score: sc, winner: po?.qfWinners ? po.qfWinners[k] : null });
   }).join('');
   const semiPairs = po?.semis || [[null, null], [null, null]];
   const semiScore = po?.semis && gwStatus(po.semiIdx) !== 'upcoming'
     ? po.semis.map(([a, b]) => [gwManagerPoints(a, po.semiIdx), gwManagerPoints(b, po.semiIdx)]) : null;
   const semiCol = semiPairs.map((pair, k) => box(pair[0], pair[1], {
-    score: semiScore ? semiScore[k] : null,
+    gw: po?.semiIdx, score: semiScore ? semiScore[k] : null,
     winner: po?.semiWinners ? po.semiWinners[k] : null,
     labelA: k === 0 ? 'Winner 1v8' : 'Winner 3v6', labelB: k === 0 ? 'Winner 4v5' : 'Winner 2v7',
   })).join('');
   let finalBox;
   if (po?.semiWinners) {
     const [x, y] = po.semiWinners;
-    const played = po.finalIdx.filter(i => gwStatus(i) !== 'upcoming');
-    const agg = played.reduce((t, i) => [t[0] + gwManagerPoints(x, i), t[1] + gwManagerPoints(y, i)], [0, 0]);
-    finalBox = box(x, y, { score: played.length ? agg : null, winner: po.champion });
+    const series = finalSeries(po, x, y);
+    finalBox = `<p class="po-note">${series.label}</p>`
+      + box(x, y, { score: series.wins, winner: po.champion })
+      + `<p class="po-note">${series.aggregate}${series.note}</p>` + legLinks(po);
   } else finalBox = box(null, null, { labelA: 'SF winner', labelB: 'SF winner' });
   return `<div class="card"><h2>The Playoff Bracket${po ? '' : ' <span class="tag">projected</span>'}</h2>
     <p class="muted" style="font-size:11.5px;margin-bottom:8px">${po
-      ? 'Top eight. Handicap quarter-finals, fixed bracket, three-legged final. Ties: higher seed.'
+      ? 'Quarter-final head starts included. Higher seed through if level. The final goes on legs won, then aggregate, then higher seed.'
       : ''}</p>
     <div class="bracket">
       <div class="br-col"><p class="br-stage">Quarter-finals &middot; GW34</p>${qfCol}</div>
       <div class="br-col"><p class="br-stage">Semi-finals &middot; GW35</p>${semiCol}</div>
-      <div class="br-col"><p class="br-stage">The Final &middot; GW36&ndash;38</p>${finalBox}
-        ${po?.champion ? `<p style="text-align:center;margin-top:8px;font-size:15px">&#127942; <b>${esc(teamName(po.champion))}</b></p>` : ''}</div>
+      <div class="br-col"><p class="br-stage">The Final &middot; GW36&ndash;38</p>${finalBox}</div>
     </div></div>`;
 }
 
@@ -13120,10 +13386,21 @@ const DATA_TABS = [
   ['records', 'Records'],
   ['archive', 'Archive'],
 ];
+// A sort, a filter or a live update replaces the tables. Keep each
+// scrollport independent, including when a different card disappears.
+function renderDataRoom(main) {
+  const offsets = new Map([...main.querySelectorAll('[data-grid]')].map(el => [el.dataset.grid, el.scrollLeft]));
+  const sort = document.activeElement?.dataset.stsort;
+  main.innerHTML = viewData();
+  bindData();
+  for (const el of main.querySelectorAll('[data-grid]')) {
+    if (offsets.has(el.dataset.grid)) el.scrollLeft = offsets.get(el.dataset.grid);
+  }
+  if (sort) main.querySelector(`[data-stsort="${sort}"]`)?.focus({ preventScroll: true });
+}
 function viewData() {
   const tab = DATA_TABS.some(([id]) => id === dataView.tab) ? dataView.tab : 'players';
   const standings = h2hStandings(false);
-  const archive = recordBookCards();
   const groups = {
     players: () => [playerExplorerCard(), compareCard(), treatmentRoomCard()],
     fixtures: () => [fixtureMatrixCard()],
@@ -13143,12 +13420,12 @@ function viewData() {
     // last season stands on its own (Marc, 15 Sept 2026): it is a different
     // competition with its own record book, and it was burying this season's
     // honours under four cards of 2025/26 the moment anybody opened Records
-    archive: () => [archive || '<div class="card"><h2>The Archive</h2><p class="muted" style="font-size:12.5px">Nothing shelved yet. The archive opens when a season closes.</p></div>'],
+    archive: () => [recordBookCards() || '<div class="card"><h2>The Archive</h2><p class="muted" style="font-size:12.5px">Nothing shelved yet. The archive opens when a season closes.</p></div>'],
   };
   const body = groups[tab]().filter(Boolean).join('');
   return `
-  <div class="team-controls card">
-    ${DATA_TABS.map(([id, label]) => `<button class="btn small ${tab === id ? '' : 'ghost'}" data-dtab="${id}">${esc(label)}</button>`).join('')}
+  <div class="team-controls card data-tabs">
+    ${DATA_TABS.map(([id, label]) => `<button class="btn small ${tab === id ? '' : 'ghost'}" data-dtab="${id}" aria-pressed="${tab === id}">${esc(label)}</button>`).join('')}
   </div>
   ${body || '<div class="card"><p class="muted" style="font-size:12.5px">Nothing here yet &mdash; this section fills up once the season has something to say.</p></div>'}`;
 }
@@ -13343,7 +13620,7 @@ function pointsGridCard(standings) {
   // their own, where there is room to say what they mean.
   return `<div class="card" style="margin-bottom:18px">
     <h2>Points, Week by Week</h2>
-    <div style="overflow-x:auto">
+    <div data-grid="points" data-pin="1">
     <table class="pool-table" style="font-size:12px">
       <thead><tr><th>Team</th>${gws.map(gwHead).join('')}<th class="num act">Total</th></tr></thead>
       <tbody>${standings.map((r, ri) => `<tr>
@@ -13413,14 +13690,14 @@ function starterGridCard(standings) {
   rows.sort((a, b) => (a[key] - b[key]) * natural * dir || a.pos - b.pos);
   const lo = gws.map((_, k) => Math.min(...rows.map(x => x.cells[k].st)));
   const arrow = k => (key === k ? (natural * dir === 1 ? ' &#9652;' : ' &#9662;') : '');
-  const th = (k, label, title) => `<th class="num act" data-stsort="${k}" style="cursor:pointer" title="${esc(title)}">${label}${arrow(k)}</th>`;
+  const th = (k, label, title) => `<th class="num" scope="col" aria-sort="${key !== k ? 'none' : natural * dir === 1 ? 'ascending' : 'descending'}"><button type="button" data-stsort="${k}" title="${esc(title)}" aria-label="${esc(title)}">${label}<span aria-hidden="true">${arrow(k)}</span></button></th>`;
   return `<div class="card" style="margin-bottom:18px">
     <h2>Starters, Week by Week</h2>
-    <p class="muted" style="font-size:11.5px;margin:0 0 10px">How many of the eleven you actually fielded had started their own match, with the auto-subs already counted in &mdash; a man who came off your bench and started for his club counts as a starter. <b>On 1</b> is the other end of the same eleven: men who did get on and returned a single point. A man who never got on at all is not here either way &mdash; the auto-sub takes him out of your eleven before any of this is counted. Tap a heading on the right to sort.</p>
-    <div style="overflow-x:auto">
+    <p class="muted" style="font-size:11.5px;margin:0 0 10px">Starters include auto-subs who started for their clubs. A player who never got on at all is not here. <b>On 1</b> counts anyone who scored a single point. Tap # or a total to sort.</p>
+    <div data-grid="starters" data-pin="2">
     <table class="pool-table" style="font-size:12px">
       <thead><tr>
-        <th class="num" data-stsort="pos" style="cursor:pointer" title="League position">#${arrow('pos')}</th>
+        ${th('pos', '#', 'League position')}
         <th>Team</th>${gws.map(gwHead).join('')}
         ${th('st', 'Starters', 'Starters across the season — tap to sort')}
         ${th('one', 'On 1', 'Men who got on and returned a single point — tap to sort')}
@@ -13430,9 +13707,9 @@ function starterGridCard(standings) {
         <td class="num muted">${x.pos}</td>
         <td style="white-space:nowrap"><b>${esc(x.r.team || x.r.name)}</b></td>
         ${x.cells.map((c, k) => `<td class="num ${c.st === lo[k] && c.played ? 'down' : 'muted'}" title="${c.st} of ${c.played} who played started${c.one ? `, ${c.one} of them on a single point` : ''}">${c.played ? c.st : '&mdash;'}</td>`).join('')}
-        <td class="num act" style="font-weight:700">${x.st}</td>
-        <td class="num act muted">${x.one}</td>
-        <td class="num act">${x.score}</td>
+        <td class="num" style="font-weight:700">${x.st}</td>
+        <td class="num muted">${x.one}</td>
+        <td class="num">${x.score}</td>
       </tr>`).join('')}</tbody>
     </table></div>
     <p class="muted" style="font-size:10.5px;margin-top:8px">Eleven starters is a clean week. The number drops when somebody is benched by his club, comes on late, or does not get on at all and the auto-sub brings on another substitute in his place. The lowest count each week is marked.</p>
@@ -13459,7 +13736,7 @@ function rankGridCard(standings) {
   const ord = n => (n === 1 ? '1st' : n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`);
   return `<div class="card" style="margin-bottom:18px">
     <h2>Ranking, Week by Week</h2>
-    <div style="overflow-x:auto">
+    <div data-grid="rank" data-pin="1">
     <table class="pool-table" style="font-size:12px">
       <thead><tr><th>Team</th>${gws.map(gwHead).join('')}</tr></thead>
       <tbody>${standings.map(r => `<tr>
@@ -13571,7 +13848,7 @@ function averagesCard(standings) {
   const steadiest = Math.min(...rows.map(r => r.sd));
   return `<div class="card" style="margin-bottom:18px">
     <h2>Averages <span class="muted" style="font-weight:400;font-size:12px">${gws.length} settled gameweek${gws.length === 1 ? '' : 's'}</span></h2>
-    <div style="overflow-x:auto">
+    <div data-grid="averages" data-pin="1">
     <table class="pool-table">
       <thead><tr><th>Team</th>
         <th class="num" title="Average score across the settled weeks">Mean</th>
@@ -13748,7 +14025,7 @@ function predictionCard() {
     <p class="muted" style="font-size:11.5px;margin:0 0 10px">${provenance}</p>
 
     <p class="muted" style="font-size:11px;margin:14px 0 4px;text-transform:uppercase;letter-spacing:.08em">Week by week</p>
-    <div style="overflow-x:auto"><table class="pool-table">
+    <div data-grid="pred-round" data-pin="1"><table class="pool-table">
       <thead><tr><th>GW</th><th style="text-align:center">Six games</th>
         <th class="num">Right</th><th class="num" title="Every game called this season">Running</th><th class="num">%</th></tr></thead>
       <tbody>${byGw.map(g => `<tr${g.i === pick ? ' style="font-weight:600"' : ''}>
@@ -13761,13 +14038,13 @@ function predictionCard() {
     </table></div>
 
     <p class="muted" style="font-size:11px;margin:16px 0 4px;text-transform:uppercase;letter-spacing:.08em">GW${GAMEWEEKS[pick].n}, game by game</p>
-    <div style="overflow-x:auto"><table class="pool-table">
+    <div data-grid="pred-matches" data-pin="1"><table class="pool-table">
       <thead><tr><th>Tie</th><th class="num">Result</th><th>We said</th><th class="num">&nbsp;</th></tr></thead>
       <tbody>${games}</tbody>
     </table></div>
 
     <p class="muted" style="font-size:11px;margin:16px 0 4px;text-transform:uppercase;letter-spacing:.08em">By team</p>
-    <div style="overflow-x:auto"><table class="pool-table">
+    <div data-grid="pred-team" data-pin="1"><table class="pool-table">
       <thead><tr><th>Team</th><th class="num">Games</th><th class="num">Called right</th><th class="num">%</th>
         <th class="num" title="Of the weeks this manager won, how many the projection said he would">Wins called</th></tr></thead>
       <tbody>${teams.map(t => `<tr>
@@ -13846,7 +14123,7 @@ function crystalBallCard(standings) {
   const wasteful = [...rows].sort((x, y) => y.waste - x.waste)[0];
   return `<div class="card" style="margin-bottom:18px">
     <h2>The Crystal Ball</h2>
-    <div style="overflow-x:auto">
+    <div data-grid="odds" data-pin="1">
     <table class="pool-table">
       <thead><tr><th>Team</th>
         <th class="num" title="Your win-draw-loss record against all eleven managers each finished week">Vs all</th>
@@ -14453,6 +14730,7 @@ function bindDash() {
   if (ds) ds.onclick = () => { spectating = false; localStorage.removeItem(SPECT_KEY); whoami = null; forceIdentity = true; render(); };
   document.querySelectorAll('[data-goto]').forEach(b => b.onclick = () => {
     if (b.dataset.goto === 'team') return openMySquad(whoami, nextEditableGw());
+    if (b.dataset.goto === 'h2h') h2hView.gw = null;
     if (b.dataset.goto === 'transfers') transfersView.tab = b.dataset.trstart || 'history'; // Latest business still opens the record.
     state.view = b.dataset.goto; save(); render();
   });
@@ -14523,8 +14801,96 @@ function playoffState() {
   }
   return { seeds, qfs, handicaps, qfIdx, qfWinners, semis, semiIdx, semiWinners, finalIdx, champion };
 }
+// Presentation only. Keep the round robin out of the knockout rounds so
+// neither the table nor the seeding can ever count a playoff as a league game.
+function playoffDraw() {
+  return passCached('playoffs', 0, 0, playoffState);
+}
+function knockoutTies(i, po = playoffDraw()) {
+  if (!po) return [];
+  const pairs = i === po.qfIdx ? po.qfs : i === po.semiIdx ? po.semis
+    : po.finalIdx.includes(i) && po.semiWinners ? [po.semiWinners] : [];
+  return (pairs || []).map((pair, k) => ({
+    pair, i, po, bonus: i === po.qfIdx ? po.handicaps[k] : 0,
+    winner: i === po.qfIdx ? po.qfWinners?.[k] : i === po.semiIdx ? po.semiWinners?.[k] : null,
+  }));
+}
+function fixtureFor(mid, i) {
+  if (i >= REGULAR_GWS) return knockoutTies(i).find(t => t.pair.includes(mid));
+  const pair = pairingsFor(i).find(pr => pr.includes(mid));
+  return pair && { pair, i, bonus: 0 };
+}
+const headStart = (tie, mid) => tie?.pair[0] === mid ? tie.bonus : 0;
+function fixtureScore(mid, i, tie) {
+  const extra = headStart(tie, mid);
+  return gwStatus(i) === 'upcoming' ? projectedGwScore(mid, i) + extra : liveScoreHtml(mid, i, extra);
+}
+function stageName(i) {
+  return i === REGULAR_GWS ? 'Quarter-final' : i === REGULAR_GWS + 1 ? 'Semi-final' : `Final · leg ${i - REGULAR_GWS - 1} of 3`;
+}
+function waitingForDraw(i) {
+  return 'Waiting for ' + (i === REGULAR_GWS ? 'the final league table' : i === REGULAR_GWS + 1 ? 'the quarter-final results' : 'the semi-final results') + '.';
+}
+// A live leg can change. Count legs and the aggregate over the same
+// completed games and leave the current score on its own gameweek.
+function finalSeries(po, a, b) {
+  const wins = [0, 0], agg = [0, 0];
+  const done = po.finalIdx.filter(i => gwStatus(i) === 'final');
+  for (const i of done) {
+    const x = gwManagerPoints(a, i), y = gwManagerPoints(b, i);
+    agg[0] += x; agg[1] += y;
+    if (x !== y) wins[x > y ? 0 : 1]++;
+  }
+  const label = done.length === 0 || done.length === 3 ? 'Legs won' : `Legs won after ${done.length} of 3`;
+  const note = po.champion == null ? '' : ` · &#127942; <b>${esc(teamName(po.champion))}</b> — champions of The League`
+    + (wins[0] !== wins[1] ? '' : agg[0] !== agg[1] ? ' on aggregate' : ' as higher seed');
+  return { wins, label, aggregate: `Aggregate ${agg.join('–')}`, note };
+}
+function seriesLine(po, a, b) {
+  const f = finalSeries(po, a, b);
+  return `<p class="po-note"><b>${f.label} ${f.wins.join('–')}</b> · ${f.aggregate}${f.note}</p>`;
+}
+function legLinks(po) {
+  const [a, b] = po.semiWinners;
+  return `<div class="po-legs">${po.finalIdx.map(i => {
+    const st = gwStatus(i);
+    const score = st === 'upcoming' ? '' : ` · ${gwManagerPoints(a, i)}–${gwManagerPoints(b, i)}${st === 'final' ? '' : ' live'}`;
+    return `<button type="button" class="btn small ghost" data-mu="${a}:${b}:${i}">GW${GAMEWEEKS[i].n}${score}</button>`;
+  }).join('')}</div>`;
+}
+// The regular win bar assumes a draw earns a table point. Keep the players
+// left to play and projections, but explain the actual route through here.
+function knockoutNote(tie, a, b, scope) {
+  const { po, i, bonus, winner } = tie;
+  const high = po.seeds.indexOf(a) < po.seeds.indexOf(b) ? a : b;
+  let note = po.finalIdx.includes(i) ? seriesLine(po, a, b)
+    : `<p class="po-note">${bonus ? `${esc(teamName(tie.pair[0]))} +${bonus} included · ` : ''}
+        ${winner != null ? `<b>${esc(teamName(winner))} through</b>`
+          + (gwManagerPoints(a, i) + headStart(tie, a) === gwManagerPoints(b, i) + headStart(tie, b) ? ' as higher seed' : '')
+          : `${esc(teamName(high))} go through if level`}</p>`;
+  if (scope && gwStatus(i) !== 'final' && gwUnderway(i)) {
+    const m = matchNeeds(a, b, i);
+    for (const side of [m.left, m.right]) {
+      side.current += headStart(tie, side.mid);
+      side.projected += headStart(tie, side.mid);
+    }
+    note += matchProjectionRow(m, i, scope);
+  }
+  return `<div class="prob-wrap">${note}</div>`;
+}
+function knockoutRow(tie) {
+  const { pair: [a, b], i, po, winner, bonus } = tie;
+  const score = gwStatus(i) === 'upcoming' ? 'GW' + GAMEWEEKS[i].n
+    : liveScoreHtml(a, i, bonus) + ' – ' + liveScoreHtml(b, i);
+  const seed = id => `<span class="fx-chip"><small class="muted">${ord(po.seeds.indexOf(id) + 1)}</small></span>`;
+  return `<button type="button" class="h2h-fx fx-row po-link" data-mu="${a}:${b}:${i}">
+      <span class="fx-name fx-l${a === winner ? ' h2h-win' : ''}">${esc(teamName(a))}${bonus ? ` <span class="gold">+${bonus}</span>` : ''}</span>
+      ${seed(a)}<span class="fx-score">${score}</span>${seed(b)}
+      <span class="fx-name${b === winner ? ' h2h-win' : ''}">${esc(teamName(b))}</span>
+    </button>`;
+}
 function playoffCard() {
-  const po = playoffState();
+  const po = playoffDraw();
   if (!po) {
     return `<div class="card" style="margin-bottom:18px"><h2>The Playoffs</h2>
       <ul class="rule-list">
@@ -14535,36 +14901,19 @@ function playoffCard() {
         <li>Ties anywhere else: the higher seed advances.</li>
       </ul></div>`;
   }
-  const seedNo = id => po.seeds.indexOf(id) + 1;
   const stageHead = t => `<p class="muted" style="font-size:11px;margin:10px 0 2px;text-transform:uppercase;letter-spacing:.06em">${t}</p>`;
-  const tieRow = (a, b, score, hcap) => `<div class="h2h-fx fx-row">
-      <span class="fx-name fx-l">${esc(teamName(a))}${hcap ? ` <span class="gold" style="font-size:11px" title="handicap — the higher seed starts +${hcap}">+${hcap}</span>` : ''}</span>
-      <span class="fx-chip"><small class="muted">${ord(seedNo(a))}</small></span>
-      <span class="fx-score">${score}</span>
-      <span class="fx-chip"><small class="muted">${ord(seedNo(b))}</small></span>
-      <span class="fx-name">${esc(teamName(b))}</span></div>`;
-  const qfRows = po.qfs.map(([a, b], k) => tieRow(a, b,
-    gwStatus(po.qfIdx) === 'upcoming' ? 'GW34' : `${gwManagerPoints(a, po.qfIdx) + po.handicaps[k]} – ${gwManagerPoints(b, po.qfIdx)}`,
-    po.handicaps[k])).join('');
-  const semiRows = po.semis ? po.semis.map(([a, b]) => tieRow(a, b,
-    gwStatus(po.semiIdx) === 'upcoming' ? 'GW35' : `${gwManagerPoints(a, po.semiIdx)} – ${gwManagerPoints(b, po.semiIdx)}`)).join('') : '';
+  const qfRows = knockoutTies(po.qfIdx, po).map(knockoutRow).join('');
+  const semiRows = knockoutTies(po.semiIdx, po).map(knockoutRow).join('');
   let finalRows = '';
   if (po.semiWinners) {
     const [x, y] = po.semiWinners;
-    const played = po.finalIdx.filter(i => gwStatus(i) !== 'upcoming');
-    if (!played.length) finalRows = tieRow(x, y, 'GW36–38');
-    else {
-      const legs = played.map(i => `${gwManagerPoints(x, i)}–${gwManagerPoints(y, i)}`);
-      const agg = played.reduce((t, i) => [t[0] + gwManagerPoints(x, i), t[1] + gwManagerPoints(y, i)], [0, 0]);
-      finalRows = tieRow(x, y, `${agg[0]} – ${agg[1]}`)
-        + `<p class="muted" style="font-size:11px;text-align:center;margin:2px 0 0">legs: ${legs.join(' · ')}${played.length < 3 ? ` · ${3 - played.length} to play` : ' · aggregate'}</p>`;
-    }
+    finalRows = `<p class="po-note">${esc(teamName(x))} v ${esc(teamName(y))}</p>`
+      + seriesLine(po, x, y) + legLinks(po);
   }
   return `<div class="card" style="margin-bottom:18px"><h2>The Playoffs</h2>
-    ${stageHead('Quarter-finals · GW34 · handicaps apply')}${qfRows}
+    ${stageHead('Quarter-finals · GW34 · head starts included')}${qfRows}
     ${po.semis ? stageHead('Semi-finals · GW35') + semiRows : ''}
     ${finalRows ? stageHead('The Final · GW36–38 · three legs') + finalRows : ''}
-    ${po.champion ? `<p style="text-align:center;font-size:16px;margin-top:10px">&#127942; <b>${esc(teamName(po.champion))}</b> — champions of The League 2026/27</p>` : ''}
   </div>`;
 }
 
@@ -14596,6 +14945,18 @@ function drawScorecard(id, shell, html) {
 }
 let muView = 'pitch';
 function showMatchup(a, b, i) {
+  // Opening a knockout scorecard from a tap also needs the full season to
+  // seed the draw. Share that work just for this draw, as render() does.
+  if (i >= REGULAR_GWS && !passMemo) return inPass(() => showMatchup(a, b, i));
+  const tie = i < REGULAR_GWS ? null : knockoutTies(i).find(t => t.pair.includes(a) && t.pair.includes(b));
+  if (i >= REGULAR_GWS && !tie) {
+    // An earlier result changed with this card still open.
+    const ov = drawScorecard('muOverlay', '<div class="card mu-card"></div>',
+      '<p>The draw has changed. Check Matches for the latest ties.</p><button class="btn small" id="muClose">Close</button>');
+    ov.onclick = e => { if (e.target === ov || e.target.id === 'muClose') closeOv(ov); };
+    ov.refreshScorecard = () => showMatchup(a, b, i);
+    return;
+  }
   const started = gwStatus(i) !== 'upcoming';
   const effInfo = {};
   // pending: the sub hasn't been awarded yet, but his club is finished and the
@@ -14645,7 +15006,7 @@ function showMatchup(a, b, i) {
     .map(p => `<div class="lrow" style="font-size:12px"><span class="pos-badge pos-${p.pos}">${p.pos}</span>${pname(p)}<span class="sp-pts ${started && gwPlayerPoints(p.id, i) > 0 ? 'gold' : 'muted'}" style="margin-left:auto">${started ? gwPlayerPoints(p.id, i) : playerXp(p).toFixed(1)}</span></div>`).join('')}
     ${benchOf(mid).map(p => `<div class="lrow" style="font-size:11.5px;opacity:.65"><span class="pos-badge pos-${p.pos}">${p.pos}</span>${pname(p)}<span class="xi-chip">bench</span><span class="sp-pts muted" style="margin-left:auto">${started ? gwPlayerPoints(p.id, i) : ''}</span></div>`).join('')}</div>`;
   const side = mid => `<div class="mu-side">
-    <h3 style="text-align:center">${crestSvg(mid, 15)} ${kitSvg(mid)} ${esc(teamName(mid))} <b class="gold">${started ? liveScoreHtml(mid, i) : projectedGwScore(mid, i)}</b></h3>
+    <h3 style="text-align:center">${crestSvg(mid, 15)} ${kitSvg(mid)} ${esc(teamName(mid))} <b class="gold">${fixtureScore(mid, i, tie)}</b></h3>
     ${gafferFor(mid) ? `<p class="muted" style="text-align:center;font-size:10.5px;margin:-4px 0 4px">${gafferChip(mid)}</p>` : ''}
     <p style="text-align:center;font-size:10.5px;margin:-2px 0 4px">${lineupStamp(mid, i)}</p>
     ${muView === 'pitch' ? sidePitch(mid) : sideTable(mid)}
@@ -14656,15 +15017,15 @@ function showMatchup(a, b, i) {
         <button class="btn small ${muView === 'pitch' ? '' : 'ghost'}" id="muPitch">Pitch</button>
         <button class="btn small ${muView === 'table' ? '' : 'ghost'}" id="muTable">Table</button>
       </div>
-      <p class="venue-line" style="flex:1;margin:0">GW${GAMEWEEKS[i].n} &middot; at ${esc(stadium(a))} &middot; Att ${attendance(a, b, i).toLocaleString()}${gwStatus(i) === 'final' ? ' &middot; full time' : ''}</p>
+      <p class="venue-line" style="flex:1;margin:0">GW${GAMEWEEKS[i].n} &middot; ${tie ? stageName(i) + ' &middot; ' : ''}at ${esc(stadium(a))} &middot; Att ${attendance(a, b, i).toLocaleString()}${gwStatus(i) === 'final' ? ' &middot; full time' : ''}</p>
       <button class="btn ghost small" id="muClose">&#10005;</button>
     </div>
     <div class="h2h-fx mu-scoreline fx-hero">
       <span class="fx-side">${kitSvg(a, 28)}<b>${esc(teamName(a))}</b></span>
-      <span class="fx-score${started ? '' : ' projected'}">${started ? '' : '<span class="proj-tag">proj</span> '}${started ? liveScoreHtml(a, i) : projectedGwScore(a, i)} &ndash; ${started ? liveScoreHtml(b, i) : projectedGwScore(b, i)}</span>
+      <span class="fx-score${started ? '' : ' projected'}">${started ? '' : '<span class="proj-tag">proj</span> '}${fixtureScore(a, i, tie)} &ndash; ${fixtureScore(b, i, tie)}</span>
       <span class="fx-side">${kitSvg(b, 28)}<b>${esc(teamName(b))}</b></span>
     </div>
-    ${winProbBar(a, b, i, (whoami === a || whoami === b) ? whoami : null, 'match')}
+    ${tie ? knockoutNote(tie, a, b, 'match') : winProbBar(a, b, i, (whoami === a || whoami === b) ? whoami : null, 'match')}
     ${deadlineCallHtml(a, b, i)}
     ${adStrip(a * 1009 + b * 31 + i, 4, a)}
     <div class="mu-grid">${side(a)}${side(b)}</div>
@@ -14689,11 +15050,11 @@ function bindH2H() {
   });
   const prev = $('#gwPrev'), next = $('#gwNext');
   if (prev) prev.onclick = () => { h2hView.gw = Math.max(0, h2hView.gw - 1); render(); };
-  if (next) next.onclick = () => { h2hView.gw = Math.min(REGULAR_GWS - 1, h2hView.gw + 1); render(); };
+  if (next) next.onclick = () => { h2hView.gw = Math.min(GAMEWEEKS.length - 1, h2hView.gw + 1); render(); };
   const cp = $('#copyPreview');
   if (cp) cp.onclick = e => {
     e.stopPropagation();
-    const txt = gwPreviewText(currentGwIndex());
+    const txt = gwPreviewText(h2hView.gw);
     if (!txt) return;
     (navigator.clipboard?.writeText(txt) || Promise.reject()).then(
       () => toast('Preview copied — paste straight into the chat'),
@@ -14852,7 +15213,6 @@ function gwPreviewCard(i) {
 }
 
 function viewH2H() {
-  const cur = currentGwIndex();
   // the standings table itself moved to the League Table page (Ben, 1 Aug:
   // "the head to head table is what should be in the league table") — this
   // page is Matches: fixtures, preview, playoffs, points grid, crystal ball
@@ -14860,7 +15220,9 @@ function viewH2H() {
     // the Matches page opens on the league's front-page gameweek — the
     // settled round stays up as THE result until the post-round waiver run
     // has processed (leagueGwIndex; Ben, 25 Aug)
-    if (h2hView.gw == null) h2hView.gw = Math.min(leagueGwIndex(), REGULAR_GWS - 1);
+    const front = leagueGwIndex();
+    if (h2hView.gw == null || h2hView.gw === h2hView.front) h2hView.gw = front;
+    h2hView.front = front;
     const i = h2hView.gw, g = GAMEWEEKS[i];
     const st = gwStatus(i);
     const tag = st === 'final' ? '<span class="tag">FT</span>'
@@ -14873,10 +15235,17 @@ function viewH2H() {
         <span style="margin-left:auto;display:flex;gap:6px;align-items:center;flex:none">
           <button class="btn ghost small" id="gwPrev" ${i === 0 ? 'disabled' : ''}>&#8249; Previous</button>
           <span class="tag">${g.n}</span>
-          <button class="btn ghost small" id="gwNext" ${i >= REGULAR_GWS - 1 ? 'disabled' : ''}>Next &#8250;</button>
+          <button class="btn ghost small" id="gwNext" ${i >= GAMEWEEKS.length - 1 ? 'disabled' : ''}>Next &#8250;</button>
         </span>
       </h2>
-      ${pairingsFor(i).map(([a, b]) => {
+      ${i >= REGULAR_GWS ? (() => {
+        const ties = knockoutTies(i);
+        const heading = i === REGULAR_GWS ? 'Quarter-finals · head starts included' : i === REGULAR_GWS + 1 ? 'Semi-finals' : stageName(i);
+        return `<h3>${heading}</h3>` + (!ties.length ? `<p class="muted">${waitingForDraw(i)}</p>`
+          : ties.map(knockoutRow).join('') + (i > REGULAR_GWS + 1
+            ? seriesLine(ties[0].po, ...ties[0].pair)
+            : '<p class="po-note">Higher seed through if level.</p>'));
+      })() : pairingsFor(i).map(([a, b]) => {
         const pa = st === 'upcoming' ? '–' : gwManagerPoints(a, i);
         const pb = st === 'upcoming' ? '–' : gwManagerPoints(b, i);
         const aWin = st === 'final' && pa > pb, bWin = st === 'final' && pb > pa;
@@ -14931,7 +15300,7 @@ function viewH2H() {
   // the points grid and the Crystal Ball moved to the Data Room's League data
   // (Marc, 14 Sept 2026) — this page is for the matches themselves
   return `${matchesCard}
-  ${gwPreviewCard(cur)}
+  ${gwPreviewCard(h2hView.gw)}
   ${playoffCard()}
   ${vidiCard()}`;
 }
@@ -15420,7 +15789,7 @@ function managerPerformanceCard() {
   const tabs = `<div class="pool-controls" style="margin:0 0 10px">${Object.entries(PERF_VIEWS)
     .map(([k, v]) => `<button class="btn small ${perf.view === k ? '' : 'ghost'}" data-perfview="${k}">${esc(v.label)}</button>`).join('')}</div>`;
   const head = `<h2>Managerial Performance <span class="muted" style="font-weight:400;font-size:12px">points against par</span></h2>${tabs}`;
-  const table = `<div style="overflow-x:auto"><table class="pool-table">
+  const table = `<div data-grid="managers" data-pin="2"><table class="pool-table">
       <thead><tr><th class="num">#</th><th>Team</th>
         ${els.map(el => `<th class="num" title="${esc(el.title)}">${esc(el.label)}</th>`).join('')}
         <th class="num act">Total</th></tr></thead>
@@ -15438,7 +15807,7 @@ function managerPerformanceCard() {
       : el.key === 'trade' ? '<th class="num" title="Completed moves judged">Moves</th>' : '';
     return `<p class="muted" style="font-size:11px;margin:16px 0 4px;text-transform:uppercase;letter-spacing:.08em">${esc(el.label)} &middot; ${pc(perf.share[el.key])}% of the spread right now</p>
       <p class="muted" style="font-size:11px;margin:0 0 6px">${el.blurb}</p>
-      <div style="overflow-x:auto"><table class="pool-table">
+      <div data-grid="manager-${el.key}" data-pin="2"><table class="pool-table">
         <thead><tr><th class="num">#</th><th>Team</th>${extra}<th class="num act">${esc(el.raw)}</th></tr></thead>
         <tbody>${order.map(r => `<tr>
           <td class="num muted">${perf.ranks[el.key].get(r.m.id)}</td>
@@ -15458,10 +15827,15 @@ function managerPerformanceCard() {
     ${detail}
   </div>`;
 }
+const tablePhone = matchMedia('(max-width: 700px)');
+tablePhone.addEventListener('change', () => {
+  // The Trough controls and default stats columns change markup on rotation.
+  if (document.querySelector('#trSearch, #dxQ')) return render();
+  document.querySelectorAll('.standings-table .bd-tr td[colspan]').forEach(td => {
+    if (td.colSpan !== 4) td.colSpan = tablePhone.matches ? 5 : 10;
+  });
+});
 function viewTable() {
-  const ranked = [...state.managers]
-    .map(m => ({ ...m, pts: managerPoints(m.id) }))
-    .sort((a, b) => b.pts - a.pts);
   // INVESTIGATION UPDATE card removed (Ben, 2 Aug: old Calciopoli gag, goes)
   // Lee (twice): the FULL table must be the first thing this page shows, and
   // the dense H2H-table look beats the big expandable rows. Fixtures and the
@@ -15480,19 +15854,19 @@ function viewTable() {
   const form = mode === 'overall' ? null : formStandings(formN);
   const standings = form ? null : h2hStandings(false);
   const rowsData = form ? form.rows : standings;
+  // Match the figure in this row. Overall stops at GW33, Form uses only
+  // the selected settled weeks. A player sold since can still have earned it.
+  const rounds = form ? finishedGwIdxs().slice(-formN) : GAMEWEEKS.slice(0, REGULAR_GWS).map((_, i) => i);
   const toggles = `<div class="pool-controls" style="margin:0 0 10px">
       <button class="btn small ${mode === 'overall' ? '' : 'ghost'}" data-tblmode="overall">Overall</button>
       <button class="btn small ${mode === 'overall' ? 'ghost' : ''}" data-tblmode="form">Form</button>
-      <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px">over the last
+      ${form ? `<label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px">over the last
         <select id="tblFormN" aria-label="How many gameweeks the form table covers">
           ${Array.from({ length: maxN }, (_, i) => i + 1).map(n => `<option value="${n}" ${formN === n ? 'selected' : ''}>${n}</option>`).join('')}
-        </select> gameweek${formN === 1 ? '' : 's'}</label>
+        </select> gameweek${formN === 1 ? '' : 's'}</label>` : ''}
     </div>`;
-  const formNote = form ? (form.counted === 0
-    ? '<p class="muted" style="font-size:11.5px;margin-bottom:8px">Form begins after GW1 — nothing has finished yet, so this is the constitutional order.</p>'
-    : form.counted < mode
-      ? `<p class="muted" style="font-size:11.5px;margin-bottom:8px">Only ${form.counted} gameweek${form.counted === 1 ? '' : 's'} finished so far — form is judged on what exists.</p>`
-      : '') : '';
+  const formNote = form && !form.counted
+    ? '<p class="muted" style="font-size:11.5px;margin-bottom:8px">Form begins after GW1 — nothing has finished yet, so this is the constitutional order.</p>' : '';
   const moveTag = m => {
     if (!form || form.counted === 0) return '';
     const d = form.overallPos[m.id] - (rowsData.findIndex(r => r.id === m.id) + 1);
@@ -15500,7 +15874,9 @@ function viewTable() {
       : d < 0 ? `<span class="form-move down" title="vs overall position">&#9660;${-d}</span>`
       : '<span class="form-move flat" title="vs overall position">&ndash;</span>';
   };
-  const nCols = form ? 4 : 10; // QF column retired — the bracket below carries it now
+  // Spanning hidden W/D/L columns in a fixed-layout phone table creates
+  // five phantom columns and crushes the club name when the row opens.
+  const nCols = form ? 4 : tablePhone.matches ? 5 : 10;
   return `
     <div class="card" style="margin-bottom:14px">
       <h2>The Table <span class="muted" style="font-weight:400;font-size:12px">${form ? `points over the last ${form.counted || 0} finished GW${form.counted === 1 ? '' : 's'} &middot; informational only` : ''}</span></h2>
@@ -15530,10 +15906,8 @@ function viewTable() {
           <tr class="bd-tr" id="bd-${m.id}" style="display:none"><td colspan="${nCols}">
             ${(() => { const md = supportersMood(m.id); return `<p style="font-size:12.5px;margin-bottom:2px">&#128227; <b>${esc(md.t)}</b> <span class="muted" style="font-size:11.5px">${esc(md.line)}</span></p>`; })()}
             ${(() => { const rr = clubRecordsHtml(m.id); return rr.length ? `<div style="margin-bottom:8px">${rr.join('')}</div>` : ''; })()}
-            ${managerSquad(m.id).map(p => ({ p, c: contributedPoints(m.id, p.id), r: playerPoints(p.id) }))
-              .sort((a, b) => b.c - a.c)
-              .map(({ p, c, r }) => `<div class="squad-row" title="Season: ${esc(r.lines.join(' · ') || 'nothing yet')}"><span class="pos-badge pos-${p.pos}">${p.pos}</span>${photoImg(p)}<span>${esc(p.name)}</span><span class="muted" style="margin-left:8px;font-size:11.5px">${esc(r.lines.join(' · '))}</span><span class="sp-pts">${c}</span></div>`).join('') || '<span class="muted">Empty squad</span>'}
-            <p class="muted" style="font-size:11px;margin:6px 0 4px">Points shown are what each player banked while in the starting XI.</p>
+            ${tableContributions(m.id, rounds, form ? m.win : m.ovr)}
+            <p class="muted" style="font-size:11px;margin:6px 0 4px">Fantasy points from ${form ? 'the selected weeks' : 'the regular season'}, including auto-subs and former players. The line under each name is his whole season.</p>
           </td></tr>`;
         }).join('')}
         </tbody>
@@ -15544,13 +15918,22 @@ function viewTable() {
     ${h2hMatrixCard()}
     ${bracketCard()}`;
 }
-// team data: who can't leave the Trough alone (moved to the Data Room, 1 Aug)
-// every player who has banked a point in this manager's XI this season, the
-// departed included (Marc, 9 Aug: the league table's breakdown only knows the
-// CURRENT squad, so anyone traded away or dropped vanishes from it entirely)
-function seasonContributors(mid) {
+function tableContributions(mid, rounds, total) {
+  const rows = seasonContributors(mid, rounds, total).filter(r => r.picked || r.pts);
+  const shown = new Set(rows.map(r => r.p.id));
+  for (const p of managerSquad(mid)) if (!shown.has(p.id)) rows.push({ p, pts: 0, gone: false, picked: 0 });
+  const bonus = lobusBonusTotal(mid, rounds);
+  const list = rows.map(({ p, pts, gone, picked, lines = playerPoints(p.id).lines.join(' · ') }) => `
+    <div class="squad-row" data-contributor="${p.id}"><span class="pos-badge pos-${p.pos}">${p.pos}</span>${photoImg(p)}
+      <span class="contributor-name">${esc(p.name)}${gone ? ' <small class="muted">(former)</small>' : ''}${lines ? `<small class="muted contributor-season" title="His whole season">${esc(lines)}</small>` : ''}</span>
+      <span class="muted contributor-xi">XI ×${picked}</span><span class="sp-pts">${pts}</span></div>`).join('');
+  return (list || '<span class="muted">No points recorded yet.</span>')
+    + (bonus ? `<div class="squad-row">Lobus bonus<span class="sp-pts">${bonus}</span></div>` : '');
+}
+// Shared by the full season ledger and the two league table breakdowns.
+function seasonContributors(mid, rounds = GAMEWEEKS.map((_, i) => i), total = managerPoints(mid)) {
   const tally = new Map(), heldFor = new Map(), pickedFor = new Map();
-  for (let i = 0; i < GAMEWEEKS.length; i++) {
+  for (const i of rounds) {
     // points stay unbounded — a week with no stats scores nothing anyway — but
     // the GW counts only run to what has actually happened, or every current
     // pick would read 38 (Marc, 9 Aug)
@@ -15562,7 +15945,6 @@ function seasonContributors(mid) {
     }
   }
   const owned = new Set(managerSquad(mid).map(p => p.id));
-  const total = managerPoints(mid);
   return [...tally.entries()]
     .map(([pid, pts]) => ({
       p: PLAYER_BY_ID[pid], pts,
@@ -15619,7 +16001,7 @@ function fixtureMatrixCard() {
         <option value="club" ${fdrView.sort === 'club' ? 'selected' : ''}>Club A&ndash;Z</option>
       </select>
     </div>
-    <div style="overflow-x:auto"><table class="pool-table" style="font-size:11.5px">
+    <div data-grid="fixtures" data-pin="1"><table class="pool-table" style="font-size:11.5px">
       <thead><tr><th>Club</th>${gwNs.map(n => `<th class="num">GW${n}</th>`).join('')}<th class="num act" title="Total opponent difficulty over the window — lower is kinder">FDR</th></tr></thead>
       <tbody>${rows.map(r => `<tr>
         <td style="white-space:nowrap"><b>${esc(short(r.team))}</b> <span class="muted">${esc(r.team)}</span></td>
@@ -15769,14 +16151,15 @@ function playerExplorerBody() {
   const live = seasonHasStats();
   const cols = STAT_COLS(live);
   const ownedBy = {};
-  for (const m of state.managers) for (const p of managerSquad(m.id)) ownedBy[p.id] = m.id;
+  const landing = transferGw();
+  for (const m of state.managers) for (const p of squadAt(m.id, landing)) ownedBy[p.id] = m.id;
   const q = normName(dataView.q || '');
   let pool = dataView.owner != null ? PLAYERS.filter(p => ownedBy[p.id] === dataView.owner)
     : dataView.scope === 'owned' ? PLAYERS.filter(p => ownedBy[p.id] != null)
     // claim-only: dropped, and waiting on the next waiver run before the Trough
     // reopens them to anyone (Marc, 10 Aug)
-    : dataView.scope === 'waivers' ? PLAYERS.filter(p => ownedBy[p.id] == null && !arrivalLocked(p) && onWaivers(p))
-    : dataView.scope === 'free' ? PLAYERS.filter(p => ownedBy[p.id] == null && !onWaivers(p))
+    : dataView.scope === 'waivers' ? PLAYERS.filter(p => ownedBy[p.id] == null && inTroughPool(p) && onWaivers(p))
+    : dataView.scope === 'free' ? PLAYERS.filter(p => ownedBy[p.id] == null && inTroughPool(p) && !onWaivers(p))
     : [...PLAYERS];
   if (dataView.pos) pool = pool.filter(p => p.pos === dataView.pos);
   if (dataView.club) pool = pool.filter(p => p.team === dataView.club);
@@ -15805,10 +16188,13 @@ function playerExplorerBody() {
   const total = pool.length;
   const shown = pool.slice(0, dataView.limit);
   const clubs = [...new Set(PLAYERS.map(p => p.team))].sort();
-  return `<div class="card" style="margin-top:14px">
+  const filters = [dataView.scope !== 'all', dataView.owner != null, dataView.pos, dataView.club, dataView.minMin, dataView.win].filter(Boolean).length;
+  return `<div class="card data-explorer" style="margin-top:14px">
     <h2>The Player Explorer <span class="muted" style="font-weight:400;font-size:12px">every player, every stat, and who has him</span></h2>
-    <div class="pool-controls">
-      <input type="text" id="dxQ" placeholder="Search ${PLAYERS.length} players&hellip;" value="${esc(dataView.q)}">
+    <div class="pool-controls dx-search">
+      <input type="text" id="dxQ" aria-label="Search players" placeholder="Search ${PLAYERS.length} players&hellip;" value="${esc(dataView.q)}">
+      <button type="button" id="dxToggle" class="btn ghost small" aria-expanded="${!!dataView.filtersOpen}" aria-controls="dxFilters">Filters${filters ? ` (${filters})` : ''}</button>
+      <div id="dxFilters">
       <select id="dxScope" aria-label="Ownership">
         <option value="all" ${dataView.scope === 'all' ? 'selected' : ''}>Everyone</option>
         <option value="owned" ${dataView.scope === 'owned' ? 'selected' : ''}>Owned only</option>
@@ -15823,8 +16209,11 @@ function playerExplorerBody() {
       <select id="dxMin" aria-label="Minimum minutes played" title="Per-90 columns are meaningless on a small sample — set a floor before trusting them. Inside a window the floor counts that window's minutes, not the season's">
         ${minMinutesSteps(dataView.win || null).map(n => `<option value="${n}" ${Math.min(dataView.minMin, windowMinutesCap(dataView.win || null)) === n ? 'selected' : ''}>${n ? `${n}+ mins (${Math.round(n / 90)} match${n / 90 === 1 ? '' : 'es'})` : 'Any minutes'}</option>`).join('')}
       </select>
+      <div class="dx-window">${statWindowHtml(dataView.win || null)}</div>
+      </div>
     </div>
-    ${statWindowHtml(dataView.win || null)}
+    ${dataView.win ? `<p class="dx-window-note muted">Stats over ${esc(windowLabel(dataView.win))}</p>` : ''}
+    <div class="dx-tools">
     ${(() => {
       const sel = compareIds();
       const n = sel.length;
@@ -15832,11 +16221,12 @@ function playerExplorerBody() {
       return `<div class="pool-controls" style="margin:0 0 10px">
         <button class="btn small ${n >= 2 ? '' : 'ghost'}" id="dxCompare" ${n >= 2 ? '' : 'disabled'} title="${n >= 2 ? 'Compare these' : 'Tick at least two players first'}">&#9878; Compare${n ? ` (${n}/${COMPARE_MAX})` : ''}</button>
         ${n ? `<span class="muted" style="font-size:11.5px">${names.map(esc).join(' v ')}</span>
-        <button class="btn ghost small" id="dxClearCmp">Clear</button>` : `<span class="muted" style="font-size:11.5px">Tick two or three players to compare them &mdash; the same list the Draft Console and the Trough use.</span>`}
+        <button class="btn ghost small" id="dxClearCmp">Clear</button>` : `<span class="muted dx-help" style="font-size:11.5px">Tick two or three players to compare them &mdash; the same list the Draft Console and the Trough use.</span>`}
       </div>`;
     })()}
     ${scoutViewHtml('data')}
-    <div style="overflow-x:auto"><table class="pool-table">
+    </div>
+    <div data-grid="players" data-pin="2"><table class="pool-table">
       <thead><tr>
         <th title="Tick two players to compare them" aria-label="Compare"></th>
         <th data-dxsort="name">Player</th>
@@ -15853,6 +16243,8 @@ function playerExplorerBody() {
           <td><input type="checkbox" data-cmp="${p.id}" ${picked ? 'checked' : ''} aria-label="Compare ${esc(p.name)}"></td>
           <td><span class="pos-badge pos-${p.pos}">${p.pos}</span> ${photoImg(p)} ${pname(p)} <span class="muted" style="font-size:11px">${esc(p.club)}</span></td>
           <td>${om != null ? `<span class="tag">${esc(teamName(om))}</span>`
+            : hasLeft(p) ? '<span class="muted">Left league</span>'
+            : arrivalLocked(p) ? '<span class="tag">Window Waiver</span>'
             : onWaivers(p) ? '<span class="tag" title="Claim-only until the next waiver run">On waivers</span>'
             : '<span class="muted" style="font-size:11.5px">Trough</span>'}</td>
           ${cols.map(c => `<td class="num${c.cls || ''}">${c.v(m, p)}</td>`).join('')}
@@ -15872,19 +16264,28 @@ function bindExplorer() {
     const box = document.getElementById('dxQ');
     if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
   };
+  const toggle = document.getElementById('dxToggle');
+  toggle.onclick = () => {
+    dataView.filtersOpen = !dataView.filtersOpen;
+    toggle.setAttribute('aria-expanded', String(dataView.filtersOpen));
+  };
   const q = document.getElementById('dxQ');
   q.oninput = e => { dataView = { ...dataView, q: e.target.value, limit: 40 }; redraw(true); };
   const pick = (id, key) => {
     const el = document.getElementById(id);
     if (el) el.onchange = e => { dataView = { ...dataView, [key]: e.target.value, limit: 40 }; redraw(false); };
   };
-  pick('dxScope', 'scope'); pick('dxPos', 'pos'); pick('dxClub', 'club');
+  pick('dxPos', 'pos'); pick('dxClub', 'club');
+  $('#dxScope').onchange = e => {
+    dataView = { ...dataView, scope: e.target.value, owner: null, limit: 40 };
+    redraw(false);
+  };
   const mm = document.getElementById('dxMin');
   if (mm) mm.onchange = e => { dataView = { ...dataView, minMin: +e.target.value, limit: 40 }; redraw(false); };
   bindStatWindow(document, () => dataView.win,
     w => { dataView = { ...dataView, win: w, limit: 40 }; }, () => redraw(false));
   const dxo = $('#dxOwner');
-  if (dxo) dxo.onchange = e => { dataView = { ...dataView, owner: e.target.value === '' ? null : +e.target.value, limit: 40 }; redraw(false); };
+  if (dxo) dxo.onchange = e => { dataView = { ...dataView, scope: 'all', owner: e.target.value === '' ? null : +e.target.value, limit: 40 }; redraw(false); };
   // comparison: tick two, then Compare. A third tick replaces the older pick
   // rather than refusing — refusing makes you hunt for what to untick.
   document.querySelectorAll('[data-cmp]').forEach(cb => cb.onchange = () => {
@@ -15926,13 +16327,13 @@ function bindFixtureMatrix() {
 }
 // the Lobus bonus rides on the manager's total but belongs to no single player,
 // so it gets its own line — otherwise the rows quietly fail to sum (ledger #1)
-function lobusBonusTotal(mid) {
+function lobusBonusTotal(mid, rounds = GAMEWEEKS.map((_, i) => i)) {
   const bonus = +state.settings.lobusBonus || 0;
   if (!bonus) return 0;
   const lob = state.lobus?.[mid];
   if (!lob) return 0;
   let t = 0;
-  for (let i = 0; i < GAMEWEEKS.length; i++) {
+  for (const i of rounds) {
     if (!effectiveXI(mid, i).xi.includes(lob)) continue;
     const s = gwEvent(i)?.playerStats?.[lob];
     if (s && (s.g || 0) + (s.a || 0) > 0) t += bonus;
@@ -16045,7 +16446,7 @@ function tradeRecordCard() {
   const sign = n => `${n >= 0 ? '+' : ''}${n}`;
   const deal = d => d ? `<span class="muted" style="font-size:11.5px">${esc(d.label)}</span> <b>${sign(d.diff)}</b>` : '<span class="muted">&mdash;</span>';
   return `<div class="card toplist" style="margin-top:14px">${head}${toggle}
-    <div style="overflow-x:auto"><table class="pool-table">
+    <div data-grid="deals" data-pin="1"><table class="pool-table">
       <thead><tr><th>Team</th><th class="num">Judged</th><th class="num act">Net</th><th>Best</th><th>Worst</th></tr></thead>
       <tbody>${list.map((r, i) => `<tr>
         <td style="white-space:nowrap"><b>${esc(teamName(r.id))}</b> <span class="muted" style="font-size:11px">${esc(managerName(r.id))}</span>
@@ -16063,31 +16464,31 @@ function tradeRecordCard() {
 function troughActivityCard() {
   const rows = state.managers.map(m => {
     const mine = state.transfers.filter(t => t.managerId === m.id);
-    return {
-      id: m.id,
-      signs: mine.filter(t => !t.trade && !t.waiver).length,
-      claims: mine.filter(t => t.waiver).length,
-      trades: mine.filter(t => t.trade).length,
-      total: mine.length,
-    };
+    // The wire records one line per player. Count each identified trade
+    // once per club, leaving legacy deals with no shared ID independent.
+    const trades = new Set(mine.filter(t => t.trade).map(t => t.trade === true ? t : String(t.trade))).size;
+    const windowWins = mine.filter(t => !t.trade && t.windowDraft).length;
+    const claims = mine.filter(t => !t.trade && !t.windowDraft && t.waiver).length;
+    const signs = mine.filter(t => !t.trade && !t.windowDraft && !t.waiver).length;
+    return { id: m.id, signs, claims, windowWins, trades, total: signs + claims + windowWins + trades };
   }).sort((a, b) => b.total - a.total);
   const max = rows[0]?.total || 0;
   const counts = {};
   for (const t of state.transfers) {
-    if (t.trade) continue; // trades aren't the Trough
+    if (t.trade || t.windowDraft) continue; // only moves through the Trough
     for (const pid of [t.inId, t.outId]) counts[pid] = (counts[pid] || 0) + 1;
   }
   const hot = Object.entries(counts).map(([pid, n]) => ({ p: PLAYER_BY_ID[pid], n }))
     .filter(x => x.p && x.n >= 2).sort((a, b) => b.n - a.n).slice(0, 8);
   return `<div class="card toplist" style="margin-top:14px">
     <h2>Trough Activity <span class="muted" style="font-weight:400;font-size:12px">who can't leave it alone</span></h2>
-    <div style="overflow-x:auto"><table class="pool-table">
-      <thead><tr><th>Manager</th><th class="num">Trough signings</th><th class="num">Waiver claims won</th><th class="num">Trades</th><th class="num">Total moves</th></tr></thead>
+    <div data-grid="trough" data-pin="1"><table class="pool-table">
+      <thead><tr><th>Manager</th><th class="num">Trough</th><th class="num">Weekly waivers</th><th class="num">Window</th><th class="num">Trades</th><th class="num">Total</th></tr></thead>
       <tbody>${rows.map((r, i) => `<tr>
         <td><b>${esc(teamName(r.id))}</b> <span class="muted" style="font-size:11px">${esc(managerName(r.id))}</span>
           ${max > 0 && i === 0 ? '<span class="tag">&#128055; lives at the Trough</span>' : ''}
           ${max > 0 && i === rows.length - 1 && r.total === 0 ? '<span class="tag">hasn\'t touched his team</span>' : ''}</td>
-        <td class="num">${r.signs}</td><td class="num">${r.claims}</td><td class="num">${r.trades}</td>
+        <td class="num">${r.signs}</td><td class="num">${r.claims}</td><td class="num">${r.windowWins}</td><td class="num">${r.trades}</td>
         <td class="num gold">${r.total}</td>
       </tr>`).join('')}</tbody>
     </table></div>
@@ -16109,6 +16510,7 @@ function bindPitchLinks() {
     teamView.mid = +b.dataset.pitchview;
     teamView.gw = null;
     teamView.showOpp = false;
+    teamView.lookIn = true;
     state.view = 'team';
     save(); render();
   });
@@ -16361,16 +16763,16 @@ function recordBookCards() {
       const order = S.draft.filter(p => p[0] === 1).sort((a, b) => a[1] - b[1]).map(p => p[2]);
       const nRounds = Math.max(...S.draft.map(p => p[0]));
       const cell = {};
-      for (const [r, , t, player, club, pos] of S.draft) cell[r + ':' + t] = { player, club, pos };
+      for (const [r, pick, t, player, club, pos] of S.draft) cell[r + ':' + t] = { pick, player, club, pos };
       draftCard = `
     <div class="card" style="margin-top:14px">
       <h2>Draft Night — ${esc(S.season)} <span class="muted" style="font-weight:400;font-size:12px">the full board, ${S.draft.length} picks, snake order</span></h2>
-      <div style="overflow-x:auto">
+      <div data-grid="board-${esc(S.season)}" data-pin="1">
       <table class="pool-table" style="font-size:11px">
-        <thead><tr><th></th>${order.map(t => `<th class="num" title="${esc(rows[t].name)}">${init(rows[t].team)}</th>`).join('')}</tr></thead>
+        <thead><tr><th>Rd</th>${order.map(t => `<th scope="col" title="${esc(rows[t].team)}">${esc(rows[t].name)}</th>`).join('')}</tr></thead>
         <tbody>${Array.from({ length: nRounds }, (_, k) => k + 1).map(r => `<tr>
-          <td class="muted">R${r}</td>
-          ${(r % 2 ? order : [...order].reverse()).map(t => { const p = cell[r + ':' + t]; return p ? `<td style="white-space:nowrap"><span class="pos-badge pos-${p.pos}" style="font-size:9px;padding:1px 4px">${p.pos}</span> ${esc(p.player)} <span class="muted" style="font-size:10px">${esc(p.club)}</span></td>` : '<td class="muted">—</td>'; }).join('')}
+          <td class="muted">R${r} ${r % 2 ? '→' : '←'}</td>
+          ${order.map(t => { const p = cell[r + ':' + t]; return p ? `<td style="white-space:nowrap"><small class="muted">#${p.pick}</small> <span class="pos-badge pos-${p.pos}" style="font-size:9px;padding:1px 4px">${p.pos}</span> ${esc(p.player)} <span class="muted" style="font-size:10px">${esc(p.club)}</span></td>` : '<td class="muted">—</td>'; }).join('')}
         </tr>`).join('')}</tbody>
       </table></div>
       <p class="muted" style="font-size:10.5px;margin-top:6px">Even rounds read right-to-left, as the snake intended. First overall: <b>${esc(S.draft[0][3])}</b> to ${esc(rows[S.draft[0][2]].team)}.</p>
@@ -16397,7 +16799,7 @@ function recordBookCards() {
       <h2>The Record Book — ${esc(S.season)} <span class="muted" style="font-weight:400;font-size:12px">mined from Draft Fantasy before we turned the lights off</span></h2>
       ${hon.champion ? `<p class="rules-p">&#127942; <b>Champion: ${esc(hon.champion.team.replace(/\*+$/, ''))}</b> (${esc(hon.champion.name)}) — ${esc(hon.champion.note || 'won the playoffs')}. ${hon.regularSeason ? `${esc(hon.regularSeason.team)} ${esc(hon.regularSeason.note || 'topped the table')}.` : ''}</p>` : ''}
       ${hon.caveat ? `<p class="rules-p muted" style="font-size:11.5px;font-style:italic">${esc(hon.caveat)}</p>` : ''}
-      <div style="overflow-x:auto">
+      <div data-grid="archive-${esc(S.season)}" data-pin="2">
       <table class="pool-table" style="font-size:12px">
         <thead><tr><th></th><th>Team</th><th class="num">P</th><th class="num">W</th><th class="num">D</th><th class="num">L</th><th class="num">+</th><th class="num">&minus;</th><th class="num">Pts</th></tr></thead>
         <tbody>${table.map((r, k) => `<tr>
@@ -16414,7 +16816,7 @@ function recordBookCards() {
     </div>${draftCard}${cupCard}
     <div class="card" style="margin-top:14px">
       <h2>Head-to-head ledger — ${esc(S.season)} <span class="muted" style="font-weight:400;font-size:12px">row's record vs column (W-D-L), grudges included</span></h2>
-      <div style="overflow-x:auto">
+      <div data-grid="ledger-${esc(S.season)}" data-pin="1">
       <table class="pool-table" style="font-size:11px">
         <thead><tr><th></th>${rows.map(c => `<th class="num" title="${esc(c.team)}">${init(c.team)}</th>`).join('')}</tr></thead>
         <tbody>${rows.map((r, i) => `<tr>
@@ -16784,10 +17186,43 @@ function bindSettings() {
 }
 
 /* ---------------- player stats card ---------------- */
-function showPlayerCard(pid) {
+/* What a man is worth in the round a deal for him would land in (Ian, 18 Dec
+   2026: "I need a one weeker ideally a mid"). The match predictor's own
+   reading of one man (xiProjection): his points a game, times his chance of
+   getting on. Then times his club's fixtures that week, as P1 counts them: a
+   blank is nought and a double is double (the predictor itself counts a
+   double once). So a banned or injured man projects nothing, and a fringe man
+   less than a regular. Not
+   projPts(p, 1): that ignores selection, and mid-round it reads the round in
+   play, where a man whose club has already kicked off projects nought. Every
+   fixture of the round counts, played or not: the demo and the sandbox sit at
+   a round the real calendar has long since finished. The Trough's phone rows
+   and the player card both print this, so the two always agree. */
+function landingProj(p, idx = transferGw()) {
+  const gwN = GAMEWEEKS[idx]?.n;
+  if (!p || gwN == null) return 0;
+  const games = (state.fixtures || []).filter(f => f.gw === gwN && (f.home === p.team || f.away === p.team)).length;
+  return games ? games * playerXp(p) * playChance(p, idx) : 0;
+}
+/* The card's previous and next (usage counter, 30 Nov to 18 Dec 2026: 1,033
+   cards opened from the Trough and 820 shut again by hand, one man at a time).
+   Opened from a list or a pitch, the card knows its neighbours and steps to
+   them without being shut first. */
+function pcardNavFrom(el, pid) {
+  const box = el?.closest?.('tbody, .pitch');
+  if (!box) return null;
+  const ids = [...new Set([...box.querySelectorAll('[data-pcard]')].map(x => +x.dataset.pcard))].filter(id => PLAYER_BY_ID[id]);
+  const i = ids.indexOf(pid);
+  return ids.length > 1 && i >= 0 ? { ids, i } : null;
+}
+function showPlayerCard(pid, opts = {}) {
   const p = PLAYER_BY_ID[pid];
   if (!p) return;
-  $('#pcardOverlay')?.remove();
+  const wasOpen = $('#pcardOverlay');
+  // a step redraws the card in place: still one history entry, so Back shuts it in one press
+  const stepping = !!(opts.step && wasOpen);
+  wasOpen?.remove();
+  const nav = opts.nav || pcardNavFrom(opts.from, pid);
   const owner = state.managers.find(m => managerSquad(m.id).some(x => x.id === pid));
   const pp = playerPoints(pid);
   const gwRows = [];
@@ -16839,6 +17274,9 @@ function showPlayerCard(pid) {
     <div class="quota-bar" style="margin:10px 0">
       <span class="quota-pill">League pts <b class="gold">&nbsp;${pp.pts}</b></span>
       <span class="quota-pill" title="FPL expected points, next gameweek">xPts next ${playerXp(p).toFixed(1)}</span>
+${state.phase === 'season' && seasonHasStats() && GAMEWEEKS[transferGw()] ? `
+      <span class="quota-pill" id="pcardProj" title="The match predictor&rsquo;s reading for GW${GAMEWEEKS[transferGw()].n}: xPts, times his chance of playing, times his club&rsquo;s fixtures that week">Proj GW${GAMEWEEKS[transferGw()].n} ${landingProj(p) >= 0.05 ? landingProj(p).toFixed(1) : '&ndash;'}</span>` : ''}
+      <span class="quota-pill" title="The board&rsquo;s rating: 75% last season&rsquo;s production under league scoring, 25% current FPL valuation">Rate ${Math.round(rating(p))}</span>
     </div>
     ${(() => {
       // Iain, GW1 eve: "see a team's fixtures when I click on a player —
@@ -16868,10 +17306,32 @@ function showPlayerCard(pid) {
     })()}
     <div style="max-height:260px;overflow-y:auto">${gwRows.join('') || '<p class="muted" style="font-size:12px">No gameweek data yet this season.</p>'}</div>
     <div id="pcardActions" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px"></div>
-  </div>`;
-  ov.onclick = e => { if (e.target === ov || e.target.id === 'pcardClose') closeOv(ov); };
+  </div>${nav ? (() => {
+    const before = PLAYER_BY_ID[nav.ids[nav.i - 1]], after = PLAYER_BY_ID[nav.ids[nav.i + 1]];
+    return `<div class="pcard-nav" role="group" aria-label="Step through this list">
+      <button class="btn ghost small" id="pcardPrev" ${before ? '' : 'disabled'} aria-label="${before ? `Previous: ${esc(before.name)}` : 'The top of this list'}">&lsaquo; <span>${before ? esc(before.name) : ''}</span></button>
+      <span class="pcard-nav-count">${nav.i + 1} of ${nav.ids.length}</span>
+      <button class="btn ghost small" id="pcardNext" ${after ? '' : 'disabled'} aria-label="${after ? `Next: ${esc(after.name)}` : 'The end of this list'}"><span>${after ? esc(after.name) : ''}</span> &rsaquo;</button>
+    </div>`;
+  })() : ''}`;
+  if (nav) ov.classList.add('has-nav');
+  ov.onclick = e => {
+    if (e.target === ov || e.target.id === 'pcardClose') { closeOv(ov); return; }
+    const b = nav && e.target.closest?.('#pcardPrev, #pcardNext');
+    if (!b || b.disabled) return;
+    const d = b.id === 'pcardPrev' ? -1 : 1;
+    showPlayerCard(nav.ids[nav.i + d], { nav: { ids: nav.ids, i: nav.i + d }, step: true, focus: b.id });
+  };
   document.body.appendChild(ov);
-  pushOvState(); // phone back button closes the card, not the site
+  if (!stepping) pushOvState(); // phone back button closes the card, not the site
+  if (stepping) {
+    // The page underneath stays where it was. Scrolling it to the man being
+    // read took My Team off its pitch whenever he was also in a table further
+    // down, and a phone puts the page back on close anyway (Fable check,
+    // 19 Dec 2026).
+    const f = opts.focus && ov.querySelector(`#${opts.focus}`);
+    (f && !f.disabled ? f : ov.querySelector('#pcardClose'))?.focus({ preventScroll: true });
+  }
   recordRecentPcard(pid); // feeds the search palette's "recently viewed"
   // context actions — the card is a place to DO things, not just read them
   const acts = ov.querySelector('#pcardActions');
@@ -16899,7 +17359,7 @@ function showPlayerCard(pid) {
       ov.remove(); makePick(pid);
     });
     if (iAmManager && !toArr(state.autolists?.[whoami]).includes(pid)) {
-      btn('&#9734; Add to autopick list', () => { setAutolist(whoami, [...toArr(state.autolists?.[whoami]), pid]); ov.remove(); toast(`${p.name} added to your list`); }, true);
+      btn('&#9734; Add to autopick list', () => { if (!setAutolist(whoami, [...toArr(state.autolists?.[whoami]), pid])) return; ov.remove(); toast(`${p.name} added to your list`); }, true);
     }
   }
   if (state.phase === 'season' && iAmManager) {
@@ -16954,8 +17414,19 @@ document.addEventListener('click', e => {
   // Opening either during a swap must never send a substitution.
   e.preventDefault();
   e.stopPropagation();
-  showPlayerCard(+t.dataset.pcard);
+  showPlayerCard(+t.dataset.pcard, { from: t });
 }, true);
+// left and right arrows step the card on a laptop, as its two buttons do
+document.addEventListener('keydown', e => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  // Alt+Left and Cmd+Left are the browser's own Back: never ours to take
+  if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  const ov = document.getElementById('pcardOverlay');
+  if (!ov || ov !== [...document.querySelectorAll('.overlay')].at(-1)) return;
+  if (e.target.closest?.('input, textarea, select')) return;
+  const b = ov.querySelector(e.key === 'ArrowLeft' ? '#pcardPrev' : '#pcardNext');
+  if (b && !b.disabled) { e.preventDefault(); b.click(); }
+});
 
 /* ---------------- global player search ----------------
    One box, every player, from anywhere: header 🔍, Cmd/Ctrl+K, or "/".

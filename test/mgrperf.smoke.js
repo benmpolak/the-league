@@ -435,7 +435,9 @@ const chk = (name, ok, detail = '') => {
     const card = [...document.querySelectorAll('.card')]
       .find(c => /Managerial Performance/.test(c.querySelector('h2')?.textContent || ''));
     return { tables: card.querySelectorAll('table').length,
-      own: !!card.querySelector('div[style*="overflow-x"]'),
+      own: [...card.querySelectorAll('table')].every(t =>
+        ['auto', 'scroll'].includes(getComputedStyle(t.parentElement).overflowX)
+        && t.parentElement.clientWidth <= document.documentElement.clientWidth),
       spills: document.documentElement.scrollWidth > document.documentElement.clientWidth };
   });
   chk('(control) the phone check is looking at a card with tables on it', wide.tables >= 4, String(wide.tables));

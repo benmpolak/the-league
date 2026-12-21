@@ -261,6 +261,64 @@ input:focus, select:focus { border-color: var(--accent-dim); }
   box-shadow: inset 1px 0 0 var(--line), -10px 0 10px -8px rgba(0,0,0,.55);
 }
 .pool-table tr:hover td.act { background: var(--card2); }
+/* Data Room. The action column used by Sign buttons can't be shared by
+   several totals. Keep just the team / player at the left of each grid. */
+[data-grid] { overflow-x: auto; max-width: 100%; overscroll-behavior-x: contain; }
+[data-grid] .pool-table { border-collapse: separate; border-spacing: 0; }
+[data-grid] .pool-table .act { position: static; box-shadow: none; }
+[data-grid][data-pin="1"] tr > :first-child:not([colspan]),
+[data-grid][data-pin="2"] tr > :nth-child(2):not([colspan]) {
+  position: sticky; left: 0; z-index: 1; background: var(--card);
+  box-shadow: inset -1px 0 var(--line);
+  min-width: min(28vw, 106px); max-width: clamp(100px, 34vw, 240px);
+  white-space: normal !important; overflow-wrap: anywhere;
+}
+[data-grid^="board-"][data-pin] tr > :first-child:not([colspan]),
+[data-grid="pred-round"][data-pin] tr > :first-child:not([colspan]) {
+  min-width: 50px; white-space: nowrap !important;
+}
+[data-grid] .pool-table td.num { font-variant-numeric: tabular-nums; }
+[data-grid="starters"] .pool-table th:has(button) { padding: 0; }
+[data-stsort] {
+  display: inline-flex; align-items: center; justify-content: flex-end;
+  background: none; border: none; cursor: pointer; color: var(--accent);
+  font: inherit; text-transform: inherit; letter-spacing: inherit;
+  min-height: 38px; min-width: 34px; padding: 0 6px;
+}
+[data-stsort] span { width: 10px; }
+[data-stsort]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#tradeGo[aria-disabled="true"] { opacity: .65; }
+#dxToggle, .dx-window-note { display: none; }
+#dxFilters { display: contents; }
+.dx-window { flex: 0 0 100%; }
+.dx-window > .pool-controls { margin: 0 !important; }
+@media (max-width: 700px) {
+  .data-explorer h2 .muted, .dx-help { display: none; }
+  #dxToggle { display: block; }
+  .dx-search { gap: 6px; margin-bottom: 9px; }
+  .dx-search #dxQ { min-width: 0; }
+  #dxFilters { flex: 0 0 100%; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
+  #dxFilters select { min-width: 0; }
+  #dxFilters .dx-window, #dxMin { grid-column: 1/-1; }
+  #dxToggle[aria-expanded="false"] + #dxFilters { display: none; }
+  .dx-window-note { display: block; margin-bottom: 8px; font-size: 12px; }
+  .dx-tools { display: flex; align-items: flex-start; gap: 6px; flex-wrap: wrap; }
+  .dx-tools > .pool-controls { gap: 6px; align-items: center; }
+  .dx-tools .btn.small { padding: 9px 8px; min-height: 36px; font-size: 12px; }
+  .team-controls.data-tabs { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 5px; padding: 8px; }
+  .data-tabs .btn.small { min-height: 36px; padding: 5px 1px; font-size: clamp(10px, 2.8vw, 12px); white-space: normal; }
+  [data-grid] .pool-table :is(td,th) { padding-inline: 5px; font-size: 12px; }
+  [data-grid] .pool-table th { font-size: 10px; letter-spacing: .35px; }
+  [data-grid] :is(td,th) .tag { display: inline-block; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  [data-grid="players"] .headshot { display: none; }
+  [data-grid="players"] tr > :nth-child(2) { min-width: 112px; }
+  [data-grid="players"] [data-cmp] { width: 18px; height: 18px; }
+  .squad-row[data-contributor] .contributor-name { white-space: normal; overflow-wrap: anywhere; }
+}
+.squad-row[data-contributor] .contributor-name { min-width: 0; }
+.squad-row .contributor-xi { margin-left: auto; flex: none; font-size: 11.5px; white-space: nowrap; overflow: visible; }
+.squad-row .contributor-xi + .sp-pts { margin-left: 0; min-width: 28px; text-align: right; }
+.contributor-season { display: block; font-size: 11px; line-height: 1.35; font-weight: 400; white-space: normal; }
 .pcell { display: flex; align-items: center; gap: 8px; }
 .pcell > div:last-child { min-width: 0; }
 /* the NAME ellipsizes in its own span; the flag sits outside the clip so it
@@ -713,7 +771,18 @@ input.auto-rank { -moz-appearance: textfield; appearance: textfield; }
 @media (max-width: 350px) { .prog-draft-receipts { grid-template-columns: 1fr; } }
 .gz-close { position: sticky; top: 0; float: right; z-index: 2; margin-left: 8px; }
 
-/* the playoff bracket (Data Room) */
+/* The playoff bracket and tap-through fixtures. */
+button.po-link, button.br-tie {
+  display: block; width: 100%; font-family: inherit; color: inherit; text-align: left; cursor: pointer;
+}
+button.po-link { display: grid; background: transparent; border: 0; border-bottom: 1px solid var(--line); }
+button.po-link.fx-hero { border: 0; }
+button.br-tie { padding: 0; }
+button.po-link:hover, button.br-tie:hover { background: rgba(45,212,167,.07); }
+.po-note { color: var(--muted); text-align: center; font-size: 12px; line-height: 1.45; margin: 4px 0; overflow-wrap: anywhere; }
+.po-note b { color: var(--text); }
+.po-legs { display: flex; justify-content: center; gap: 4px; flex-wrap: wrap; }
+.po-legs .btn.small { padding: 8px 6px; min-height: 36px; font-size: 11px; }
 .bracket { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .br-col { display: flex; flex-direction: column; justify-content: space-around; gap: 8px; min-width: 0; }
 .br-stage { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin: 0 0 2px; }
@@ -1917,7 +1986,18 @@ details[open] > .n6-summary::after { content: ' ▴'; }
    Struck through and dimmed, but NOT removed: it is still his claim to withdraw
    or reorder, and silently deleting somebody's list is worse than showing it
    dead. */
-.claim-row.claim-dead { opacity: .62; }
+.claim-row.claim-dead .claim-deal { opacity: .75; }
+.claim-priority .claim-reason {
+  grid-column: 1 / -1; font-size: 12px; color: #f3bf60;
+  line-height: 1.4; overflow-wrap: anywhere; min-width: 0;
+}
+.claim-repair { display: flex; gap: 8px; max-width: 370px; margin-top: 7px; }
+.claim-repair select { min-width: 0; width: 0; flex: 1; }
+.claim-repair .btn:disabled { opacity: .55; }
+@media (max-width: 700px) {
+  .claim-repair select { font-size: 16px; }
+  .claim-repair select, .claim-repair .btn { min-height: 40px; }
+}
 .claim-row.claim-dead b { text-decoration: line-through; text-decoration-color: #e0a83c; }
 .claim-dead-tag { background: #e0a83c22; color: #e0a83c; border-color: #e0a83c55; font-size: 9px; }
 
@@ -2124,3 +2204,112 @@ body:has(.basket-bar) #toast { bottom: 84px; }
   body:has(.basket-bar) #toast { bottom: calc(136px + env(safe-area-inset-bottom)); }
 }
 .bk-btn { white-space: nowrap; }
+
+/* The Trough on a phone carries this season on the row (usage counter, 30 Nov
+   to 18 Dec 2026): his points, and under them his projection for the round
+   the deal lands in. One column, two numbers, and its heading ranks by
+   either. Laptops have columns for all of this. */
+#trResults td .pxp { display: block; margin-top: 2px; font-size: 11px; font-weight: 400; line-height: 1.2; color: var(--muted); }
+#trResults td .pxp.on { color: var(--text); font-weight: 700; }
+/* narrow enough for the 50px the column has: a wider label pushed both
+   numbers hard against the Sign column */
+#trResults th .th-proj {
+  display: block; width: max-content; margin: 4px 0 0 auto; padding: 2px 5px; border-radius: 999px;
+  border: 1px solid var(--line); background: none; cursor: pointer;
+  font: inherit; font-size: 10px; line-height: 1.3; letter-spacing: .2px; text-transform: uppercase; color: var(--muted);
+}
+#trResults th .th-proj.on { color: var(--accent); border-color: var(--accent-dim); }
+/* Previous and next on the player card. The bar is pinned to the foot of the
+   screen so it does not move as cards of different heights come and go, and
+   the card gives up the room for it. */
+.overlay.has-nav { padding-bottom: 84px; }
+.overlay.has-nav > .card { max-height: calc(100vh - 108px); max-height: calc(100dvh - 108px); }
+.pcard-nav {
+  position: fixed; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px;
+  width: min(480px, calc(100vw - 24px)); padding: 6px; border-radius: 12px;
+  background: var(--card); border: 1px solid var(--line); box-shadow: 0 8px 22px rgba(0,0,0,.5);
+}
+/* touch-action: quick taps on Next must step, not double-tap zoom, on an iPhone */
+.pcard-nav .btn { min-height: 42px; min-width: 0; display: flex; align-items: center; gap: 6px; touch-action: manipulation; }
+.pcard-nav .btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pcard-nav #pcardNext { justify-content: flex-end; }
+.pcard-nav-count { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+
+/* Phone Trough (Ben, 19 Dec). Keep the two club selectors within reach
+   (Toby, 8 Nov). Scouting tools still holds the date range and columns. */
+.tr-quick-filters { display: flex; gap: 6px; flex-wrap: wrap; margin: 2px 0 8px; align-items: center; }
+.tr-pool-help { display: block; padding: 2px 0 6px; }
+@media (max-width: 700px) {
+  .tr-tabs.tr-pool-tabs { display: flex; justify-content: space-between; gap: 2px; padding: 6px 7px 2px; margin-bottom: 6px; }
+  .tr-pool-tabs .tr-tablist { width: 100%; }
+  .tr-pool-tabs .tr-tablist > .btn.small { position: relative; }
+  .tr-pool-tabs .tr-tablist > .btn.small .tag { position: absolute; right: -3px; top: -6px; padding-inline: 3px; }
+  .tr-pool-tabs .tr-lens { margin: 0; }
+  .tr-pool-tabs .tr-lens .tag { padding: 1px 0; background: none; border: 0; }
+  .tr-pool-tabs .tr-lens b { color: var(--text); }
+  .trough-squad-fold { padding: 0 8px; margin-bottom: 6px; }
+  .trough-squad-fold summary { display: flex; align-items: center; flex-wrap: wrap; cursor: pointer; min-height: 40px; }
+  .trough-squad-fold summary h2 { margin: 0; font-size: 13px; }
+  .trough-squad-fold summary .muted { width: 100%; padding-bottom: 5px; font-size: 12px; }
+  .trough-squad-fold summary .muted:empty { display: none; }
+  .trough-squad-fold .quota-bar { gap: 4px; margin: 0 0 0 auto; }
+  .trough-squad-fold .quota-pill { padding-inline: clamp(2px, calc(10vw - 30px), 8px); }
+  .tr-pen-link.btn.small { flex: none; margin-left: auto; min-height: 32px; padding: 4px; font-size: 11px; color: var(--accent); }
+  .tr-pool { padding: 6px 9px 12px; }
+  .tr-pool-head { display: flex; align-items: center; gap: 4px; margin: 0 0 6px; font-size: 12px; letter-spacing: normal; }
+  .tr-pool-title, .tr-pool-help { display: none; }
+  .tr-pool .trough-status { margin: 0; }
+  .tr-list-link { flex: none; margin-left: auto; }
+  .tr-list-link .btn.small { min-height: 32px; font-size: 12px; padding: 5px 1px; background: none; border: none; color: var(--accent); }
+  .tr-pool .basket-hint { margin-bottom: 6px; padding: 0 5px; gap: 4px; font-size: 12px; }
+  .tr-pool .basket-hint-x { min-height: 32px; min-width: 32px; }
+  .tr-search-bar { display: grid; grid-template-columns: minmax(94px, 35%) 1fr; gap: 5px; }
+  .tr-search-bar > * { min-width: 0; padding-inline: 7px; }
+  #trSearch { font-size: 16px; }
+  #trSearch::placeholder { font-size: 13px; }
+  .tr-phone-selects { flex-wrap: nowrap; margin: 0 0 5px; gap: 5px; }
+  .tr-phone-selects > select { min-height: 35px; }
+  .tr-phone-selects .scout-tools { flex: none; margin: 0; }
+  .tr-phone-selects summary.btn { justify-content: center; min-width: 38px; min-height: 35px; font-size: 15px; padding: 0 7px; }
+  .tr-phone-selects summary > span:first-child { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .tr-phone-selects .scout-tools-panel { width: calc(100vw - 40px); }
+  .tr-quick-filters { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px 3px; margin: 0; }
+  .tr-quick-filters .btn.small { padding: 5px 2px; font-size: 12px; min-height: 34px; }
+  .tr-quick-filters .btn[data-trscope] { font-size: clamp(11px, 3.2vw, 12px); }
+  .tr-quick-filters [data-trscope="watch"]:not(:has(.watch-counted)) > span:first-child { display: none; }
+  .tr-quick-filters .watch-counted { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #trResults .pname { max-width: 100%; }
+  #trResults .pclub .flag { width: 16px; height: 16px; vertical-align: middle; }
+}
+@media (max-width: 370px) {
+  main:has(.tr-pool) { padding-top: 6px; }
+  .tr-pool-tabs + .trough-squad-fold { margin-bottom: 4px; }
+  .tr-pool .basket-hint { font-size: 11.5px; }
+  .tr-pool .basket-hint > span:first-child { display: none; }
+  .tr-pool .basket-hint .tr-tip-intro { font-weight: 400; }
+  .tr-pool .tr-search-bar > * { margin-bottom: 5px !important; }
+  .tr-pool-tabs .tr-list-link .btn { min-height: 28px; }
+  .tr-pool-tabs + .trough-squad-fold summary { min-height: 36px; }
+  .tr-pool .basket-hint-x { padding: 0; }
+  .tr-pool .trough-status .tag { line-height: 1.25; }
+  .tr-pool .tr-pool-head { margin-bottom: 4px; }
+  .tr-pool .tr-quick-filters .btn.small { min-height: 32px; }
+  #trResults .pool-table th { padding-block: 2px; }
+  #trResults .pool-table td.act { padding-block: 3px; }
+}
+
+/* December tidy (Ben, 21 Dec 2026: "see what's clunky"). My Team spent five
+   rows on controls before the pitch on a phone: the two pickers share a line
+   and the tags close up. The laptop is as it was. */
+@media (max-width: 640px) {
+  .tm-controls { gap: 6px; padding: 10px 12px; margin-bottom: 12px; }
+  .tm-controls select { flex: 1 1 calc(50% - 3px); width: calc(50% - 3px); min-width: 0; }
+  .tm-controls .tag { font-size: 11px; padding: 3px 8px; }
+}
+/* On Matches the rule ran between a game and its own ground, so every stadium
+   read as the next game's. It now falls between one game and the next. */
+.h2h-fx:has(+ .venue-line) { border-bottom: none; padding-bottom: 3px; }
+.venue-line + .h2h-fx, .odds-line + .h2h-fx { border-top: 1px solid var(--line); margin-top: 7px; }
+/* The Gazette sat hard against the press room card above it. */
+.ch-card + .prog-card, .ch-card + .card { margin-top: 14px; }

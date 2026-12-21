@@ -65,6 +65,7 @@ const chk = (name, ok, detail = '') => {
     const mid = state.managers[0].id;
     whoami = mid;
     membership = { managerId: mid };
+    applyPrivateNode({}); // the first private snapshot must precede editing
     ok('(precondition) the page believes it is online, or none of this is reachable', netOn());
 
     // put three unowned men in the pen, the way a transfer window does it

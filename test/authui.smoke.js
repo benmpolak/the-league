@@ -228,6 +228,16 @@ const localRequestOnly = req => {
   chk('membership replaces a startup first-manager team lens', await p.evaluate(() => teamView.mid === 1));
   chk('overlay clears once signed in', await p.evaluate(() => !document.querySelector('#whoOverlay')));
 
+  // Both lists are sent whole, so a tap before the private node lands must
+  // not replace the league's copy with one name.
+  chk('watchlist and autopick wait for the private node', await p.evaluate(async () => {
+    const n = window._calls.length;
+    const refused = toggleWatch(1, 11) === null && setAutolist(1, [11]) === false;
+    await new Promise(r => setTimeout(r, 50)); // the call goes out a tick later
+    return refused && window._calls.length === n && !watchIds(1).length && !toArr(state.autolists[1]).length
+      && /Still loading/.test(document.querySelector('#toast')?.textContent || '');
+  }));
+
   // private snapshot feeds own claims/autolist
   await p.evaluate(() => window.onPrivateSnapshot({ autolist: [10, 20], claims: { 2: [{ in: 30, out: 40 }] } }));
   chk('private node populates own autolist/claims', await p.evaluate(() =>
@@ -238,6 +248,12 @@ const localRequestOnly = req => {
   await p.evaluate(() => setAutolist(1, [99]));
   chk('mutation goes through WCSync.call', await p.evaluate(b =>
     window._calls.slice(b).some(c => c.action === 'autolistSet' && c.data.pids[0] === 99), before));
+  chk('a watch tap keeps the names already saved', await p.evaluate(async () => {
+    window.onPrivateSnapshot({ autolist: [99], watchlist: [1, 2, 3] });
+    toggleWatch(1, 11);
+    await new Promise(r => setTimeout(r, 50));
+    return JSON.stringify(window._calls.filter(c => c.action === 'watchlistSet').at(-1)?.data.pids) === '[1,2,3,11]';
+  }));
   await p.evaluate(() => setClaims(1, [{ in: 1, out: 2 }]));
   chk('claims go through WCSync.call', await p.evaluate(() =>
     window._calls.some(c => c.action === 'claimSet')));
