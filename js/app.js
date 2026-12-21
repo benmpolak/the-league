@@ -3850,10 +3850,20 @@ function autoPick(force = false) {
     .sort((a, b) => rating(b) - rating(a))[0];
   if (best) makePick(best.id, force);
 }
+/* The phone no longer keeps a signed-in manager's private lists, and both of
+   these send the WHOLE list. A tap before the league's copy lands would
+   replace a full list with one name, so it waits, as claims do. */
+function privateListLoading(mid) {
+  if (!netOn() || mid !== whoami || privateClaimsOwner === mid) return false;
+  toast('Still loading your list. Try again in a moment.');
+  return true;
+}
 function setAutolist(mid, arr) {
+  if (privateListLoading(mid)) return false;
   state.autolists[mid] = arr;
   if (netOn()) serverAct('autolistSet', { pids: arr }).catch(() => {});
   save(); render();
+  return true;
 }
 /* The Trough watchlist (Marc, 20 Aug). Deliberately NOT the autopick list: the
    autolist is an instruction — if your clock dies, take this man — whereas a
@@ -3873,6 +3883,7 @@ const watchBtnHtml = (mid, pid) => {
 };
 const isWatched = (mid, pid) => watchIds(mid).includes(pid);
 function toggleWatch(mid, pid) {
+  if (privateListLoading(mid)) return null;
   const cur = watchIds(mid);
   const next = cur.includes(pid) ? cur.filter(x => x !== pid) : [...cur, pid];
   state.watchlists = { ...state.watchlists, [mid]: next };
@@ -9133,9 +9144,8 @@ function bindPoolTable() {
     if (!whoami || whoami === -1) { toast('Sign in (top right) to build your autopick list'); return; }
     const pid = +b.dataset.auto;
     const list = toArr(state.autolists?.[whoami]);
-    if (list.includes(pid)) { setAutolist(whoami, list.filter(x => x !== pid)); toast(`${PLAYER_BY_ID[pid].name} off the list.`); return; }
-    setAutolist(whoami, [...list, pid]);
-    toast(`${PLAYER_BY_ID[pid].name} added to your autopick list`);
+    if (list.includes(pid)) { if (setAutolist(whoami, list.filter(x => x !== pid))) toast(`${PLAYER_BY_ID[pid].name} off the list.`); return; }
+    if (setAutolist(whoami, [...list, pid])) toast(`${PLAYER_BY_ID[pid].name} added to your autopick list`);
   });
   document.querySelectorAll('[data-autodel]').forEach(b => b.onclick = () => {
     const arr = [...toArr(state.autolists?.[whoami])]; arr.splice(+b.dataset.autodel, 1); setAutolist(whoami, arr);
@@ -11214,7 +11224,9 @@ function bindTransfers() {
       results.querySelectorAll('[data-watch]').forEach(b => b.onclick = () => {
         if (!canActFor(mid)) { toast('Sign in to keep a watchlist'); return; }
         const pid = +b.dataset.watch;
-        const on = toggleWatch(mid, pid).includes(pid);
+        const list = toggleWatch(mid, pid);
+        if (!list) return;
+        const on = list.includes(pid);
         toast(on ? `${PLAYER_BY_ID[pid]?.name || 'He'} is on your watchlist` : `${PLAYER_BY_ID[pid]?.name || 'He'} is off your watchlist`);
         // in the watchlist lens the row has just left the list, so redraw;
         // elsewhere only the button changed
@@ -15895,7 +15907,7 @@ function viewTable() {
             ${(() => { const md = supportersMood(m.id); return `<p style="font-size:12.5px;margin-bottom:2px">&#128227; <b>${esc(md.t)}</b> <span class="muted" style="font-size:11.5px">${esc(md.line)}</span></p>`; })()}
             ${(() => { const rr = clubRecordsHtml(m.id); return rr.length ? `<div style="margin-bottom:8px">${rr.join('')}</div>` : ''; })()}
             ${tableContributions(m.id, rounds, form ? m.win : m.ovr)}
-            <p class="muted" style="font-size:11px;margin:6px 0 4px">Fantasy points from ${form ? 'the selected weeks' : 'the regular season'}, including auto-subs and former players.</p>
+            <p class="muted" style="font-size:11px;margin:6px 0 4px">Fantasy points from ${form ? 'the selected weeks' : 'the regular season'}, including auto-subs and former players. The line under each name is his whole season.</p>
           </td></tr>`;
         }).join('')}
         </tbody>
@@ -15908,11 +15920,13 @@ function viewTable() {
 }
 function tableContributions(mid, rounds, total) {
   const rows = seasonContributors(mid, rounds, total).filter(r => r.picked || r.pts);
+  const shown = new Set(rows.map(r => r.p.id));
+  for (const p of managerSquad(mid)) if (!shown.has(p.id)) rows.push({ p, pts: 0, gone: false, picked: 0 });
   const bonus = lobusBonusTotal(mid, rounds);
-  const list = rows.map(({ p, pts, gone, picked }) => `
+  const list = rows.map(({ p, pts, gone, picked, lines = playerPoints(p.id).lines.join(' · ') }) => `
     <div class="squad-row" data-contributor="${p.id}"><span class="pos-badge pos-${p.pos}">${p.pos}</span>${photoImg(p)}
-      <span class="contributor-name">${esc(p.name)}${gone ? ' <small class="muted">(former)</small>' : ''}</span>
-      <span class="muted" style="margin-left:auto;font-size:11.5px">XI ×${picked}</span><span class="sp-pts">${pts}</span></div>`).join('');
+      <span class="contributor-name">${esc(p.name)}${gone ? ' <small class="muted">(former)</small>' : ''}${lines ? `<small class="muted contributor-season" title="His whole season">${esc(lines)}</small>` : ''}</span>
+      <span class="muted contributor-xi">XI ×${picked}</span><span class="sp-pts">${pts}</span></div>`).join('');
   return (list || '<span class="muted">No points recorded yet.</span>')
     + (bonus ? `<div class="squad-row">Lobus bonus<span class="sp-pts">${bonus}</span></div>` : '');
 }
@@ -17345,7 +17359,7 @@ ${state.phase === 'season' && seasonHasStats() && GAMEWEEKS[transferGw()] ? `
       ov.remove(); makePick(pid);
     });
     if (iAmManager && !toArr(state.autolists?.[whoami]).includes(pid)) {
-      btn('&#9734; Add to autopick list', () => { setAutolist(whoami, [...toArr(state.autolists?.[whoami]), pid]); ov.remove(); toast(`${p.name} added to your list`); }, true);
+      btn('&#9734; Add to autopick list', () => { if (!setAutolist(whoami, [...toArr(state.autolists?.[whoami]), pid])) return; ov.remove(); toast(`${p.name} added to your list`); }, true);
     }
   }
   if (state.phase === 'season' && iAmManager) {

@@ -111,6 +111,12 @@ const chrome = process.env.CHROME_BIN || '/Applications/Google Chrome.app/Conten
           const total = [...detail.querySelectorAll('.sp-pts')].reduce((t, el) => t + Number(el.textContent), 0);
           check(mode + ' totals include sold player', detail.querySelector(`[data-contributor="${seller.id}"]`)?.textContent.includes('former')
             && total === +row.cells[row.cells.length - 1].textContent);
+          check(mode + ' XI counts are not cut off', [...detail.querySelectorAll('.contributor-xi')].every(el =>
+            el.scrollWidth <= el.clientWidth && /^XI ×\d+$/.test(el.textContent)));
+          check(mode + ' lists the whole squad with season lines', managerSquad(mid).every(p => {
+            const line = playerPoints(p.id).lines.join(' · '), el = detail.querySelector(`[data-contributor="${p.id}"]`);
+            return el && (!line || el.querySelector('.contributor-season')?.textContent === line);
+          }));
         }
         state.transfers = [];
         state.view = 'transfers'; transfersView.tab = 'trades'; render();
