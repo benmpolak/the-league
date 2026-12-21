@@ -2294,3 +2294,18 @@ body:has(.basket-bar) #toast { bottom: 84px; }
   #trResults .pool-table th { padding-block: 2px; }
   #trResults .pool-table td.act { padding-block: 3px; }
 }
+
+/* December tidy (Ben, 21 Dec 2026: "see what's clunky"). My Team spent five
+   rows on controls before the pitch on a phone: the two pickers share a line
+   and the tags close up. The laptop is as it was. */
+@media (max-width: 640px) {
+  .tm-controls { gap: 6px; padding: 10px 12px; margin-bottom: 12px; }
+  .tm-controls select { flex: 1 1 calc(50% - 3px); width: calc(50% - 3px); min-width: 0; }
+  .tm-controls .tag { font-size: 11px; padding: 3px 8px; }
+}
+/* On Matches the rule ran between a game and its own ground, so every stadium
+   read as the next game's. It now falls between one game and the next. */
+.h2h-fx:has(+ .venue-line) { border-bottom: none; padding-bottom: 3px; }
+.venue-line + .h2h-fx, .odds-line + .h2h-fx { border-top: 1px solid var(--line); margin-top: 7px; }
+/* The Gazette sat hard against the press room card above it. */
+.ch-card + .prog-card, .ch-card + .card { margin-top: 14px; }

@@ -9566,9 +9566,9 @@ function viewTeam() {
   const tie = fixtureFor(mid, gw);
   return `
   ${notMine ? `<div class="card" style="margin-bottom:12px;border-color:var(--accent)"><p style="font-size:13px">&#128065;&#65039; You're looking at <b>${esc(teamName(mid))}</b> — ${esc(managerName(mid))}'s team${isCommissioner() ? '. Commissioner changes require confirmation.' : '. Look, don\'t touch.'} <button class="btn small" id="backToMine" style="margin-left:8px">Back to my team</button></p></div>` : ''}
-  <div class="team-controls card">
+  <div class="team-controls card tm-controls">
     <select id="teamMgr" aria-label="Manager">${state.managers.map(m => `<option value="${m.id}" ${m.id === mid ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
-    <select id="teamGw" aria-label="Gameweek">${GAMEWEEKS.map((g, i) => `<option value="${i}" ${i === gw ? 'selected' : ''}>GW${g.n} — ${g.label}${i === curLabel ? ' (current)' : ''}${gwStatus(i) === 'final' ? ' ✓' : ''}</option>`).join('')}</select>
+    <select id="teamGw" aria-label="Gameweek">${GAMEWEEKS.map((g, i) => `<option value="${i}" ${i === gw ? 'selected' : ''}>GW${g.n}${g.label === `Gameweek ${g.n}` ? '' : ` — ${g.label}`}${i === curLabel ? ' (current)' : ''}${gwStatus(i) === 'final' ? ' ✓' : ''}</option>`).join('')}</select>
     <span class="tag">${locked ? (gwIsOver(gw) ? 'Gameweek finished — locked' : 'Deadline passed — locked') : `Lineup open — locks ${new Date(gwFrom(gw)).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}</span>
     <span class="tag">GW points: <b class="gold">&nbsp;${liveScoreHtml(mid, gw)}</b></span>
     <span class="tag" role="status" style="font-weight:400">${netOn() && pendingLineups.has(key) ? 'Saving XI and bench…' : lineupStamp(mid, gw)}</span>

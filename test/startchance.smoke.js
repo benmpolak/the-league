@@ -175,8 +175,17 @@ let pass = 0, fail = 0;
       t('ruling a man out costs no more than he was carrying',
         before - after <= was + 0.02,
         `dropped ${(before - after).toFixed(2)}; he carried ${was.toFixed(2)}`);
+      /* This used to want the drop to be SMALLER than what he carried. That is
+         not always possible: a bench man covers one shirt's worth, and when the
+         other ten are doubtful enough he is already credited in full before
+         anyone is ruled out, so promoting him adds nothing new (health check,
+         21 Dec 2026: dropped 3.27, he carried 3.27, Gross brings 2.26). What
+         "not a man short" means is that eleven are still projected, the
+         replacement is one of them and the ruled-out man is not. */
+      const now = liveXI(mid, GW).xi;
       t('and the side is not scored a man short: whoever comes on for him is counted',
-        inc ? (gained > 0 && before - after < was - 0.01) : near(before - after, was, 0.02),
+        inc ? (gained > 0 && now.length === 11 && now.includes(inc.id) && !now.includes(victim.id))
+          : near(before - after, was, 0.02),
         `dropped ${(before - after).toFixed(2)}; he carried ${was.toFixed(2)}, `
         + `${inc ? `${inc.name} brings ${gained.toFixed(2)}` : 'nobody could replace him'}`);
       // It can rise, and rightly: if the bench man out-projects the starter he
