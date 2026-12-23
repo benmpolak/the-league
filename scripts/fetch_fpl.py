@@ -20,16 +20,24 @@ ROOT = Path(__file__).resolve().parent.parent
 POS = {1: 'GK', 2: 'DF', 3: 'MF', 4: 'FW'}
 
 
-def get(url, retries=3):
-    for i in range(retries):
+# FPL turns one request away every week or so and lets the next one in (four
+# lone 403s between 23 Nov and 13 Dec 2026, each a red run and an email). The
+# old 2s + 4s of patience was over before it had cleared. Seventy seconds still
+# finishes well inside the five minutes before the next refresh cancels this one.
+WAITS = (5, 20, 45)
+
+
+def get(url, waits=WAITS):
+    for i in range(len(waits) + 1):
         try:
             req = urllib.request.Request(url, headers={'User-Agent': 'the-league/1.0'})
             with urllib.request.urlopen(req, timeout=30) as r:
                 return json.load(r)
-        except Exception:
-            if i == retries - 1:
+        except Exception as e:
+            if i == len(waits):
                 raise
-            time.sleep(2 * (i + 1))
+            print(f'{url}: {e}; trying again in {waits[i]}s', flush=True)
+            time.sleep(waits[i])
 
 
 def snapshot_team_news(players, gameweeks, now=None):

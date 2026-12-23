@@ -1,0 +1,57 @@
+/* The FPL refresh waits out a brief refusal instead of going red.
+ *
+ * 23 Nov to 13 Dec 2026: four refreshes failed on a single 403 from FPL, and
+ * the next run went straight through every time. What is pinned: a refusal
+ * that clears is absorbed, one that does not still fails the run, and the
+ * waiting is over before the next five-minute refresh would cancel it.
+ *
+ * Drives the real python with a fake network and clock. Node only.
+ * Usage: node test/fetchretry.test.js
+ */
+'use strict';
+const { execFileSync } = require('child_process');
+const path = require('path');
+
+let pass = 0, fail = 0;
+const chk = (name, ok, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`);
+  if (ok) pass++; else fail++;
+};
+
+// `codes` is what FPL answers, in order; 200 is a good reply
+function run(codes) {
+  const py = `
+import sys, io, json, urllib.error
+sys.path.insert(0, ${JSON.stringify(path.resolve(__dirname, '..', 'scripts'))})
+sys.dont_write_bytecode = True
+import fetch_fpl
+codes = ${JSON.stringify(codes)}
+slept, asked = [], []
+def fake_open(req, timeout=None):
+    code = codes[len(asked)]
+    asked.append(code)
+    if code != 200:
+        raise urllib.error.HTTPError(req.full_url, code, 'no', {}, None)
+    return io.BytesIO(b'{"ok": true}')
+fetch_fpl.urllib.request.urlopen = fake_open
+fetch_fpl.time.sleep = slept.append
+try:
+    got = fetch_fpl.get('https://example.test/feed')
+except urllib.error.HTTPError as e:
+    got = e.code
+print(json.dumps({'got': got, 'asked': len(asked), 'slept': slept}))
+`;
+  return JSON.parse(execFileSync('python3', ['-c', py], { encoding: 'utf-8' }).trim().split('\n').pop());
+}
+
+const first = run([200]);
+chk('a good first answer is used at once', first.got.ok === true && first.asked === 1 && first.slept.length === 0, JSON.stringify(first));
+const blip = run([403, 403, 200]);
+chk('a refusal that clears is waited out', blip.got.ok === true && blip.asked === 3, JSON.stringify(blip));
+const down = run([503, 503, 503, 503, 200]);
+chk('a feed that stays down still fails the run', down.got === 503 && down.asked === 4, JSON.stringify(down));
+const total = down.slept.reduce((a, b) => a + b, 0);
+chk('it waits at least a minute, and is done well before the next refresh', total >= 60 && total <= 120, `${total}s`);
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
