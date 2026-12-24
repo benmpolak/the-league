@@ -3991,12 +3991,23 @@ async function saveLineup(mid, gw, xi, benchPids = benchFor(mid, gw).map(p => p.
   else if (state.lineups[mid]?.[`${gw}-t`] !== result.savedAt || !sameSquad(edit)) toast('Your team changed while saving. Check your XI and bench.', 6000);
   else receipt();
 }
+// Until the league has answered, a stored XI may only be this device's old copy
+const lineupKnown = key => !netOn() || confirmedLineups.has(key) || (cloudHasData && syncConnected);
+// The XI on show is not the one that was saved: the Dashboard's own test
+function lineupMoved(mid, gwIdx) {
+  const kept = state.lineups?.[mid]?.[gwIdx];
+  if (!kept?.length || gwHasStarted(gwIdx)) return false;
+  const xi = lineupFor(mid, gwIdx);
+  return xi.length !== kept.length || xi.some((id, i) => kept[i] !== id);
+}
 function lineupStamp(mid, gwIdx) {
   const ts = state.lineups?.[mid]?.[`${gwIdx}-t`];
   if (!ts) return '<span class="muted">XI carried over — never touched</span>';
   const late = ts > new Date(gwFrom(gwIdx)).getTime();
   const when = new Date(ts).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
-  return `<span class="muted">XI set ${when}</span>${late ? ' <b style="color:#e05555" title="Edited after the deadline — the Committee has questions">AFTER KICK-OFF</b>' : ''}`;
+  // a deal takes a man out of a saved XI and leaves the time on it, so this
+  // said "XI set" while the Dashboard said to check it (panel review, 24 Dec 2026)
+  return `<span class="muted">XI set ${when}${lineupMoved(mid, gwIdx) ? ', <b style="color:var(--gold)">changed since</b>' : ''}</span>${late ? ' <b style="color:#e05555" title="Edited after the deadline — the Committee has questions">AFTER KICK-OFF</b>' : ''}`;
 }
 function lineupFor(mid, gwIdx) {
   return passCached('xi', mid, gwIdx, () => lineupForNow(mid, gwIdx), v => [...v]);
@@ -5927,7 +5938,22 @@ async function syncNow(manual = false) {
 let hashInit = false;
 let ovDepth = 0;        // history entries currently representing open pop-overs
 let ovSkipClose = false; // set when a pop-over closed itself and fired history.back()
+/* history.back() lands a moment later, not at once. Anything pushed in between
+   (the confirm sheet that opens as "who makes way?" shuts, or the page a
+   receipt sends you to) went on top of an entry that was about to be left
+   behind, the count slipped by one, and the next real Back did nothing: the
+   address changed and the page did not (panel review, 24 Dec 2026). So while
+   one is landing the rest queue, and popstate lets them through in order. */
+let ovBackAt = 0;       // when that back() was fired
+let ovWaiting = 0;      // pop-overs opened since, still without an entry
+let ovOwed = 0;         // pop-overs closed since, their back() still to come
+const ovLanding = () => ovSkipClose && Date.now() - ovBackAt < 1500;
+function ovBack() {
+  ovSkipClose = true; ovBackAt = Date.now();
+  try { history.back(); } catch { ovSkipClose = false; }
+}
 function syncHash() {
+  if (ovLanding()) return; // popstate calls this again once it is down
   // setup participates too: the three setup tabs get their own hashes and the
   // waiting room is #home, so Back walks Rules → Club → room instead of
   // falling out of setup entirely (sol club-office P2.3)
@@ -5942,19 +5968,32 @@ function syncHash() {
   hashInit = true;
 }
 function pushOvState() {
+  if (ovLanding()) { ovWaiting++; return; }
   try { history.pushState({ ov: ++ovDepth }, '', location.hash); } catch { ovDepth--; }
 }
 function closeOv(el) {
   el.remove();
-  if (history.state && history.state.ov) {
-    ovSkipClose = true;
-    try { history.back(); } catch { ovSkipClose = false; }
+  if (ovLanding()) {
+    if (ovWaiting > 0) ovWaiting--; else ovOwed++;
+    return;
   }
+  ovWaiting = ovOwed = 0;
+  if (history.state && history.state.ov) ovBack();
 }
 window.addEventListener('popstate', () => {
+  if (ovSkipClose) {
+    ovSkipClose = false;
+    if (ovDepth > 0) ovDepth--;
+    if (ovOwed > 0) {
+      ovOwed--;
+      if (history.state && history.state.ov) { ovBack(); return; }
+    }
+    syncHash();
+    for (; ovWaiting > 0; ovWaiting--) pushOvState();
+    return;
+  }
   if (ovDepth > 0) {
     ovDepth--;
-    if (ovSkipClose) { ovSkipClose = false; return; }
     const ovs = document.querySelectorAll('.overlay');
     if (ovs.length) ovs[ovs.length - 1].remove();
     return;
@@ -6071,16 +6110,30 @@ function chooseOutSheet(mid, inP, waiv, squadNow = null, again = false) {
     const ov = document.createElement('div');
     ov.className = 'overlay';
     ov.id = 'outPickSheet';
-    const rows = squad.map(p => {
+    // his position first, then keeper to forward, the most points at the top as
+    // the Trough lists them; and the Trough's own two numbers on each man who
+    // can go (one who can't keeps his reason there instead). All four of the
+    // panel (24 Dec 2026) were choosing between fourteen names in no order
+    // with nothing to choose on.
+    const nums = state.phase === 'season' && seasonHasStats() && GAMEWEEKS[tgw];
+    const pts = p => metricsFor(p).pts || 0;
+    const ranked = [...squad].sort((a, b) => (b.pos === inP.pos) - (a.pos === inP.pos)
+      || POS_ORDER[a.pos] - POS_ORDER[b.pos] || (nums ? pts(b) - pts(a) : 0));
+    const figures = p => {
+      const xp = landingProj(p, tgw);
+      return `<span class="out-nums"><b class="gold">${pts(p)}</b><span>${xp >= 0.05 ? xp.toFixed(1) : '&ndash;'}</span></span>`;
+    };
+    const rows = ranked.map(p => {
       const dupe = waiv && claimed.has(`${inP.id}:${p.id}`);
       const ok = legalFor(p) && !dupe;
       const why = dupe ? 'That exact claim is already on your list' : shapeWhy([...squad.filter(x => x.id !== p.id), inP]);
       // the reason sits on the row itself, not only behind a tap
-      return `<button class="btn ghost small ${ok ? '' : 'dim'}" data-outpick="${p.id}" ${ok ? '' : `data-why="${esc(why)}" title="${esc(why)}"`} style="display:flex;align-items:center;gap:8px;width:100%;text-align:left;margin-bottom:6px"><span class="pos-badge pos-${p.pos}">${p.pos}</span> <b>${esc(p.name)}</b> <span class="muted" style="font-size:11px">${esc(p.club)}</span>${ok ? '' : `<span class="muted out-why" style="font-size:11px;margin-left:auto;text-align:right">${esc(why)}</span>`}</button>`;
+      return `<button class="btn ghost small out-row ${ok ? '' : 'dim'}" data-outpick="${p.id}" ${ok ? '' : `data-why="${esc(why)}" title="${esc(why)}"`}><span class="pos-badge pos-${p.pos}">${p.pos}</span><span class="out-man"><b>${esc(p.name)}</b> <span class="muted" style="font-size:11px">${esc(p.club)}</span></span>${ok ? (nums ? figures(p) : '') : `<span class="muted out-why">${esc(why)}</span>`}</button>`;
     }).join('');
     ov.innerHTML = `<div class="card" style="max-width:420px;width:94%;max-height:80vh;overflow-y:auto">
       <h2 style="margin-bottom:6px">${again ? `${esc(inP.name)} again &mdash; who else could make way?` : `${waiv ? 'Claim' : 'Sign'} ${esc(inP.name)} &mdash; who makes way?`}</h2>
       <p class="muted" style="font-size:12px;margin-bottom:10px">${again ? 'Each man you pick is another request on the end of your waiver list, in the order you pick them. Only one can land.' : waiv ? 'Pick the man your claim would let go.' : `Pick the man who goes to waivers when ${esc(inP.name)} comes in.`}</p>
+      ${nums ? `<div class="out-key muted"><span>Proj is for GW${GAMEWEEKS[tgw].n}</span><span class="out-nums"><span title="Points, as the Trough counts them">Pts</span><span title="His points a game, times his chance of playing, times his club&rsquo;s fixtures that week">Proj</span></span></div>` : ''}
       ${rows}
       ${again
         // a fourteen-man squad scrolls on a phone and the way out was under it
@@ -9582,6 +9635,7 @@ function viewTeam() {
     <span class="tag">${locked ? (gwIsOver(gw) ? 'Gameweek finished — locked' : 'Deadline passed — locked') : `Lineup open — locks ${new Date(gwFrom(gw)).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}</span>
     <span class="tag">GW points: <b class="gold">&nbsp;${liveScoreHtml(mid, gw)}</b></span>
     <span class="tag" role="status" style="font-weight:400">${netOn() && pendingLineups.has(key) ? 'Saving XI and bench…' : lineupStamp(mid, gw)}</span>
+    ${editable && !notMine && valid && lineupKnown(key) && !pendingLineups.has(key) && state.lineups[mid]?.[`${gw}-t`] && lineupMoved(mid, gw) ? '<button class="tag keep-xi" id="keepXi" title="Save the XI on the pitch as it stands">Keep this XI</button>' : ''}
     <button class="tag" id="stadiumBtn" style="cursor:pointer" title="Rename your stadium">&#127967; ${esc(stadium(mid))}</button>
     <button class="tag" id="clubBtn" style="cursor:pointer" title="Name, kit, sponsor, gaffer, rival — the club office">${kitSvg(mid, 14)} Club office</button>
     ${gafferChip(mid)}
@@ -9878,6 +9932,14 @@ function bindTeam() {
       try { localStorage.setItem(SHOW_OPP_KEY, teamView.showOpp ? '1' : '0'); } catch { /* storage-less: it lasts the visit */ }
     }
     render();
+  };
+  // a deal changed the XI and it is right as it is: say so without a swap
+  const kx = $('#keepXi');
+  if (kx) kx.onclick = () => {
+    if (!actGuard(teamView.mid, 'lineup')) return;
+    const { xi, benchPids } = teamSheet(teamView.mid, teamView.gw);
+    if (!xiValid(xi) || gwHasStarted(teamView.gw) || !lineupKnown(`${teamView.mid}:${teamView.gw}`)) return;
+    saveLineup(teamView.mid, teamView.gw, xi, benchPids);
   };
   // --- stadium naming ---
   const cb = $('#clubBtn');
@@ -11598,7 +11660,7 @@ function deadlineCheck(mid, gw) {
   const key = `${mid}:${gw}`, stored = state.lineups[mid] || {};
   const { xi } = teamSheet(mid, gw);
   const pending = netOn() && pendingLineups.has(key);
-  const known = !netOn() || confirmedLineups.has(key) || (cloudHasData && syncConnected);
+  const known = lineupKnown(key);
   // A transfer strips a player without clearing the previous timestamp.
   // An automatically repaired XI must never get the old team's saved tick.
   const exact = xiValid(xi) && xi.length === stored[gw]?.length && xi.every((id, i) => stored[gw][i] === id);
@@ -17341,7 +17403,12 @@ ${state.phase === 'season' && seasonHasStats() && GAMEWEEKS[transferGw()] ? `
     b.innerHTML = label;
     // a card action that navigates must also clear the search palette the card
     // may be stacked on — otherwise it floats over the destination view
-    b.onclick = e => { e.stopPropagation(); document.getElementById('searchOverlay')?.remove(); fn(); };
+    b.onclick = e => {
+      e.stopPropagation();
+      const palette = document.getElementById('searchOverlay');
+      if (palette) closeOv(palette); // it holds a history entry of its own
+      fn();
+    };
     acts.appendChild(b);
   };
   const iAmManager = whoami && whoami !== -1;
@@ -17356,29 +17423,41 @@ ${state.phase === 'season' && seasonHasStats() && GAMEWEEKS[transferGw()] ? `
         yes: `Draft ${esc(p.name)}`,
         note: 'Instant — and only the Chairman can undo it.',
       })) return;
-      ov.remove(); makePick(pid);
+      closeOv(ov); makePick(pid);
     });
     if (iAmManager && !toArr(state.autolists?.[whoami]).includes(pid)) {
-      btn('&#9734; Add to autopick list', () => { if (!setAutolist(whoami, [...toArr(state.autolists?.[whoami]), pid])) return; ov.remove(); toast(`${p.name} added to your list`); }, true);
+      btn('&#9734; Add to autopick list', () => { if (!setAutolist(whoami, [...toArr(state.autolists?.[whoami]), pid])) return; closeOv(ov); toast(`${p.name} added to your list`); }, true);
     }
   }
   if (state.phase === 'season' && iAmManager) {
     if (!owner) {
-      btn(onWaivers(p) ? 'Claim in Transfers' : 'Sign in Transfers', () => {
-        ov.remove();
+      /* Already in the Trough with his row on the page: press the row's own
+         button, so the card asks who makes way as the row does and the list
+         stays as it was filtered. It used to shut, type his name in the search
+         box and leave the deal undone (panel review, 24 Dec 2026). From
+         anywhere else it still takes you to him in Transfers. */
+      const rowBtn = () => (state.view === 'transfers' ? document.querySelector(`#trResults [data-trin="${pid}"], #trResults [data-trbasket="${pid}"]:not([disabled])`) : null);
+      const verb = onWaivers(p) ? 'Claim' : 'Sign', here = rowBtn();
+      // a basket on the go: the rows fill it, and so does the card
+      const basketed = transfersView.basket.some(l => l.in === pid);
+      btn(!here ? `${verb} in Transfers` : !here.dataset.trbasket ? `${verb} him` : basketed ? 'Take out of basket' : 'Add to basket', () => {
+        const row = rowBtn();
+        if (row?.dataset.why) { toast(row.dataset.why); return; } // the row's own reason, card left open
+        closeOv(ov);
+        if (row) { row.click(); return; }
         window._troughFocus = p.name;
         transfersView.tab = 'trough'; state.view = 'transfers'; save(); render();
       });
     } else if (owner.id !== whoami) {
       btn('Propose a trade', () => {
-        ov.remove();
+        closeOv(ov);
         window._tradeFocus = { other: owner.id, get: pid };
         transfersView.tab = 'trades'; state.view = 'transfers'; save(); render();
       });
     } else {
       const listed = blockList(whoami).includes(pid);
       btn(listed ? 'Take off the transfer list' : '&#128276; Put on the transfer list', () => {
-        ov.remove();
+        closeOv(ov);
         toggleBlock(whoami, pid);
         toast(listed ? `${p.name} quietly delisted.` : `${p.name} is on the transfer list. Offers invited.`);
       }, true);
@@ -17386,7 +17465,7 @@ ${state.phase === 'season' && seasonHasStats() && GAMEWEEKS[transferGw()] ? `
     // from your own pitch view: start a swap from the card, finish it with a tap
     if (owner && state.view === 'team' && owner.id === teamView.mid && canActFor(owner.id) && (demoMode || !gwHasStarted(teamView.gw))) {
       btn('&#8646; Swap / move him', () => {
-        ov.remove();
+        closeOv(ov);
         teamView.pitchSel = pid;
         render();
         toast('Now tap the teammate to swap with');
