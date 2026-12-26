@@ -133,7 +133,7 @@
 const fs = require('fs');
 const path = require('path');
 const puppeteer = require('puppeteer-core');
-const { voiceProfile, elevenBody, shouldRender } = require('./pod_voice');
+const { askAgain, voiceProfile, elevenBody, shouldRender } = require('./pod_voice');
 const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '..');
@@ -291,11 +291,11 @@ async function ttsEleven(text, voiceId, chair, around) {
   if (!voiceId) throw new Error('no ElevenLabs voice id cast for this character — run --voices and paste the id into audio/pod/cast.json');
   const body = elevenBody(text, CASTING, chair, around);
   const fmt = CASTING.format || 'mp3_44100_64';
-  const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=${encodeURIComponent(fmt)}`, {
+  const r = await askAgain(() => fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=${encodeURIComponent(fmt)}`, {
     method: 'POST',
     headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  });
+  }));
   if (!r.ok) throw new Error('elevenlabs ' + r.status + ' ' + (await r.text()).slice(0, 300));
   return Buffer.from(await r.arrayBuffer());
 }

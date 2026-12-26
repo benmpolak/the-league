@@ -43,4 +43,18 @@ function shouldRender(got, mine, voice, force, provider, casting, chair) {
   return !got || force || !currentRecording(mine, voice, provider, casting, chair);
 }
 
-module.exports = { voiceProfile, elevenBody, currentRecording, shouldRender };
+/* ElevenLabs has a wobble on one line now and then: "500, something went
+   wrong, you have not been charged" (7, 8 and 22 Dec 2026). Ask again a few
+   times before giving the line up. Only for answers that mean "try later": a
+   refusal (bad key, bad voice, no credit) is final and is returned at once. */
+async function askAgain(ask, { waits = [5, 20, 45], sleep = s => new Promise(r => setTimeout(r, s * 1000)), log = console.log } = {}) {
+  for (let i = 0; ; i++) {
+    const r = await ask();
+    const later = r.status === 429 || r.status >= 500;
+    if (!later || i >= waits.length) return r;
+    log(`  the voice provider said ${r.status}; trying again in ${waits[i]}s`);
+    await sleep(waits[i]);
+  }
+}
+
+module.exports = { askAgain, voiceProfile, elevenBody, currentRecording, shouldRender };
