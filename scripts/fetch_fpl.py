@@ -10,6 +10,7 @@ Run by the GitHub Action on a schedule; safe to run locally any time.
 """
 import json
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -38,6 +39,36 @@ def get(url, waits=WAITS):
                 raise
             print(f'{url}: {e}; trying again in {waits[i]}s', flush=True)
             time.sleep(waits[i])
+
+
+def round_live(ev, fx, now=None):
+    """One round's player stats, or an empty round if nobody can have any yet.
+
+    For half an hour after some deadlines FPL answers 503 for the round that has
+    just opened, while everything else it serves is fine (GW14, 5 Dec 2026, and
+    GW17, Boxing Day: four red runs each, 11:15 to 11:30). Until the round's
+    first kickoff there is nothing in that answer to miss, so record the round
+    as open and empty, exactly as a good answer would have been, and let the
+    rest of the refresh through. From the first kickoff on, or if the calendar
+    cannot say, the same 503 still fails the run.
+    """
+    import datetime as dt
+    now = now or dt.datetime.now(dt.timezone.utc)
+    mine = [f for f in fx if f.get('event') == ev['id']]
+    unplayed = bool(mine) and not ev['finished'] and all(
+        f.get('kickoff_time') and not f.get('started')
+        and dt.datetime.fromisoformat(f['kickoff_time'].replace('Z', '+00:00')) > now
+        for f in mine)
+    url = f'{BASE}/event/{ev["id"]}/live/'
+    if not unplayed:
+        return get(url)
+    try:
+        return get(url, waits=(5,))
+    except urllib.error.HTTPError as e:
+        if e.code < 500:
+            raise
+        print(f'GW{ev["id"]} has not kicked off and FPL says {e.code}: recorded as empty', flush=True)
+        return {'elements': []}
 
 
 def snapshot_team_news(players, gameweeks, now=None):
@@ -238,10 +269,11 @@ def main():
     # per-GW raw stats — only GWs that have started
     current = next((ev['id'] for ev in events if ev['is_current']), None)
     gws = {}
+    calendar = fx   # the loop below reuses the name fx for double-gameweek rows
     for ev in events:
         if not (ev['finished'] or ev['is_current'] or (ev.get('data_checked'))):
             continue
-        live = get(f'{BASE}/event/{ev["id"]}/live/')
+        live = round_live(ev, calendar)
         # FPL identifier -> our short key, for reading the per-fixture `explain`
         EXPLAIN_MAP = {
             'minutes': 'min', 'goals_scored': 'g', 'assists': 'a',
