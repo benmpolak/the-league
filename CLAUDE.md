@@ -24,6 +24,16 @@ if the workflow is broken:
 
     git push --force https://github.com/benmpolak/the-league-beta.git main:main
 
+## Working for Ben
+
+- Say in one line what will be true when it's finished, then keep going until it is. Don't stop to ask about things you can settle or test yourself.
+- Lose nothing, only improve. The other managers should notice nothing except things working better. Only remove code that nothing calls, and keep scripts that look unused (some are run by hand) and every branch.
+- Before coming back, run `node .claude/skills/verify/look.cjs` and open the pictures it takes. It walks the demo season on a desktop and a phone. A pass means nothing broke, not that the change is good. New screen, new walk in `journeys.cjs` beside it.
+- Come back once: what changed in plain English, what you checked, before and after pictures if it looks different, and one question at the end.
+- Branch, then a pull request, so the emulator tests run. Merge only on his say-so. Deploying functions is a separate yes, every time.
+- Never merge or deploy in the hours before a gameweek deadline, even with a yes in hand. Hold it until the deadline has passed, and say so.
+- Big rewrites with nothing to show for them (splitting `js/app.js`, say) have been offered and declined. Don't start one unasked.
+
 ## Keep your context small — this repo is big
 
 - `js/app.js` is ~16,400 lines (over 1 MB, more than one context window). NEVER
