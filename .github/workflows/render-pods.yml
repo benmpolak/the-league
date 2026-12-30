@@ -120,7 +120,13 @@ jobs:
           CHROME_BIN: /usr/bin/google-chrome
         run: node scripts/render_pods.js --dry --ahead-hours 3 --state "$RUNNER_TEMP/league-state.json" ${{ inputs.only && format('--only {0}', inputs.only) || '' }}
 
+      # One line failing used to stop the job here, so the eighteen that had
+      # been cut and paid for were never committed and the next pass bought
+      # them again (GW14 review: four times over, 7-8 Dec 2026). Now what was
+      # cut is checked and saved first, and the last step still fails the run.
       - name: Render
+        id: render
+        continue-on-error: true
         if: steps.gate.outputs.go == 'yes'
         env:
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
@@ -181,4 +187,10 @@ jobs:
             if git push origin "HEAD:$TARGET_BRANCH"; then exit 0; fi
           done
           echo "::error::Audio upload failed; recover the saved workflow artifact."
+          exit 1
+
+      - name: Fail the run if a line is still missing
+        if: steps.gate.outputs.go == 'yes' && steps.render.outcome == 'failure'
+        run: |
+          echo "::error::The render did not finish. Anything it did cut has been saved; the next pass picks up only what is missing."
           exit 1

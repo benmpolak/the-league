@@ -63,6 +63,10 @@ const chk = (name, ok, detail = '') => {
       for (let k = 0; k + 1 < TEAMS.length; k += 2) {
         state.fixtures.push({ gw: g.n, home: TEAMS[k].name, away: TEAMS[k + 1].name, started: true, minutes: 90, finished: true });
       }
+      // everybody fit, or today's team news picks the scene. 7 Dec 2026:
+      // Chalobah, just sold, was cast as the ghost, so the forecast rightly
+      // had him replaced at sixty minutes and the last check went red.
+      for (const p of Object.values(PLAYER_BY_ID)) { p.status = 'a'; p.chance = null; }
       const mid = state.managers[0].id;
       const opp = pairingsFor(GW).find(p => p.includes(mid)).find(x => x !== mid);
       const squad = squadAt(mid, GW);

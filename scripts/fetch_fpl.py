@@ -10,6 +10,7 @@ Run by the GitHub Action on a schedule; safe to run locally any time.
 """
 import json
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -20,16 +21,54 @@ ROOT = Path(__file__).resolve().parent.parent
 POS = {1: 'GK', 2: 'DF', 3: 'MF', 4: 'FW'}
 
 
-def get(url, retries=3):
-    for i in range(retries):
+# FPL turns one request away every week or so and lets the next one in (four
+# lone 403s between 23 Nov and 13 Dec 2026, each a red run and an email). The
+# old 2s + 4s of patience was over before it had cleared. Seventy seconds still
+# finishes well inside the five minutes before the next refresh cancels this one.
+WAITS = (5, 20, 45)
+
+
+def get(url, waits=WAITS):
+    for i in range(len(waits) + 1):
         try:
             req = urllib.request.Request(url, headers={'User-Agent': 'the-league/1.0'})
             with urllib.request.urlopen(req, timeout=30) as r:
                 return json.load(r)
-        except Exception:
-            if i == retries - 1:
+        except Exception as e:
+            if i == len(waits):
                 raise
-            time.sleep(2 * (i + 1))
+            print(f'{url}: {e}; trying again in {waits[i]}s', flush=True)
+            time.sleep(waits[i])
+
+
+def round_live(ev, fx, now=None):
+    """One round's player stats, or an empty round if nobody can have any yet.
+
+    For half an hour after some deadlines FPL answers 503 for the round that has
+    just opened, while everything else it serves is fine (GW14, 5 Dec 2026, and
+    GW17, Boxing Day: four red runs each, 11:15 to 11:30). Until the round's
+    first kickoff there is nothing in that answer to miss, so record the round
+    as open and empty, exactly as a good answer would have been, and let the
+    rest of the refresh through. From the first kickoff on, or if the calendar
+    cannot say, the same 503 still fails the run.
+    """
+    import datetime as dt
+    now = now or dt.datetime.now(dt.timezone.utc)
+    mine = [f for f in fx if f.get('event') == ev['id']]
+    unplayed = bool(mine) and not ev['finished'] and all(
+        f.get('kickoff_time') and not f.get('started')
+        and dt.datetime.fromisoformat(f['kickoff_time'].replace('Z', '+00:00')) > now
+        for f in mine)
+    url = f'{BASE}/event/{ev["id"]}/live/'
+    if not unplayed:
+        return get(url)
+    try:
+        return get(url, waits=(5,))
+    except urllib.error.HTTPError as e:
+        if e.code < 500:
+            raise
+        print(f'GW{ev["id"]} has not kicked off and FPL says {e.code}: recorded as empty', flush=True)
+        return {'elements': []}
 
 
 def snapshot_team_news(players, gameweeks, now=None):
@@ -230,10 +269,11 @@ def main():
     # per-GW raw stats — only GWs that have started
     current = next((ev['id'] for ev in events if ev['is_current']), None)
     gws = {}
+    calendar = fx   # the loop below reuses the name fx for double-gameweek rows
     for ev in events:
         if not (ev['finished'] or ev['is_current'] or (ev.get('data_checked'))):
             continue
-        live = get(f'{BASE}/event/{ev["id"]}/live/')
+        live = round_live(ev, calendar)
         # FPL identifier -> our short key, for reading the per-fixture `explain`
         EXPLAIN_MAP = {
             'minutes': 'min', 'goals_scored': 'g', 'assists': 'a',
