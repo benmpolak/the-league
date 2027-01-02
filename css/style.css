@@ -1220,6 +1220,15 @@ button.po-link:hover, button.br-tie:hover { background: rgba(45,212,167,.07); }
   .tr-tabs .tr-tablist > .btn.small { padding: 10px 2px; }
   .tr-tabs .tr-tablist > .btn.small::before { font-size: 11px; }
 }
+/* who makes way: the man on the left; on the right his two numbers, or why he
+   can't go. The headings share the numbers' columns and the rows' own inset. */
+.out-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; margin-bottom: 6px; }
+.out-man { flex: 1 1 auto; min-width: 0; white-space: normal; }
+.out-why { font-size: 11px; text-align: right; white-space: normal; }
+.out-nums { display: grid; grid-template-columns: 32px 34px; column-gap: 8px; text-align: right; font-variant-numeric: tabular-nums; }
+.out-nums > span { font-weight: 400; color: var(--muted); }
+.out-key { display: flex; justify-content: space-between; margin: 0 0 5px; padding-right: 14px; font-size: 11px; }
+.keep-xi { cursor: pointer; color: var(--accent); border-color: var(--accent); }
 /* the "who else could make way?" sheet keeps its way out in view while the
    squad scrolls under it (the card's own 20px padding is pulled back in) */
 .op-done {
